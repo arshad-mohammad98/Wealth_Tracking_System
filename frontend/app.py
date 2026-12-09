@@ -45,8 +45,16 @@ def resolve_date_range(
     return ref.replace(day=1), ref
 
 
-def _decimal_str(value: float | Decimal) -> str:
-    return f"{Decimal(str(value)):.2f}"
+def _to_decimal(value: float | int | str | Decimal) -> Decimal:
+    if isinstance(value, Decimal):
+        return value.quantize(Decimal("0.01"))
+    if isinstance(value, float):
+        return Decimal(f"{value:.2f}")
+    return Decimal(str(value)).quantize(Decimal("0.01"))
+
+
+def _decimal_str(value: float | int | str | Decimal) -> str:
+    return f"{_to_decimal(value):.2f}"
 
 
 def _show_flash_messages() -> None:
@@ -75,8 +83,8 @@ def _render_sidebar(default_url: str) -> tuple[BackendClient, bool]:
             st.error(f"Backend offline: {exc}")
             return client, False
 
-        if health_payload.get("status") == "ok":
-            st.success("Backend healthy (`status: ok`)")
+        if health_payload.get("status") == "ok" and health_payload.get("database") == "connected":
+            st.success("Backend healthy • Database connected")
             return client, True
 
         st.warning(f"Unexpected health status: {health_payload}")
@@ -315,7 +323,7 @@ def _render_add_transaction(client: BackendClient) -> None:
             format="%.2f",
             key=counted_key,
         )
-        counted_dec = Decimal(str(counted)).quantize(Decimal("0.01"))
+        counted_dec = _to_decimal(counted)
         diff = (counted_dec - current_bal).quantize(Decimal("0.01"))
 
         if diff > Decimal("0.00"):

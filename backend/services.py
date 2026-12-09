@@ -1,4 +1,4 @@
-"""Business logic for balances, validation, transactions, and reporting."""
+"""Business logic for balances, atomic validation, transactions, and reporting."""
 
 import datetime
 from decimal import Decimal
@@ -28,6 +28,31 @@ class NotFoundError(Exception):
 
 def _q(value: Decimal) -> Decimal:
     return Decimal(value).quantize(TWO_PLACES)
+
+
+def _signed_effect_for_account(
+    account_id: int,
+    tx_account_id: int,
+    tx_to_account_id: int | None,
+    tx_type: str,
+    direction: str | None,
+    amount: Decimal,
+) -> Decimal:
+    amt = _q(amount)
+    delta = Decimal("0.00")
+    if tx_account_id == account_id:
+        if tx_type == "income":
+            delta += amt
+        elif tx_type in {"expense", "transfer"}:
+            delta -= amt
+        elif tx_type == "adjustment":
+            if direction == "plus":
+                delta += amt
+            elif direction == "minus":
+                delta -= amt
+    if tx_type == "transfer" and tx_to_account_id == account_id:
+        delta += amt
+    return delta
 
 
 def compute_account_balances(db: Session) -> dict[int, Decimal]:
@@ -62,6 +87,56 @@ def compute_account_balances(db: Session) -> dict[int, Decimal]:
                 balances[account_id] -= amt
 
     return {acc_id: _q(bal) for acc_id, bal in balances.items()}
+
+
+def _compute_single_account_balance(
+    db: Session,
+    account: Account,
+    *,
+    lock_rows: bool = False,
+) -> Decimal:
+    """Compute one account's current balance, optionally using a locking read."""
+    stmt = select(
+        Transaction.account_id,
+        Transaction.to_account_id,
+        Transaction.type,
+        Transaction.direction,
+        Transaction.amount,
+    ).where(
+        or_(Transaction.account_id == account.id, Transaction.to_account_id == account.id)
+    )
+    if lock_rows:
+        stmt = stmt.with_for_update()
+
+    balance = _q(account.opening_balance)
+    for tx_account_id, tx_to_account_id, tx_type, direction, amount in db.execute(stmt).all():
+        balance += _signed_effect_for_account(
+            account.id,
+            tx_account_id,
+            tx_to_account_id,
+            tx_type,
+            direction,
+            amount,
+        )
+    return _q(balance)
+
+
+def _lock_accounts(db: Session, account_ids: list[int]) -> dict[int, Account]:
+    """Lock specified account rows in ascending ID order to avoid deadlocks."""
+    unique_ids = sorted(set(account_ids))
+    if not unique_ids:
+        return {}
+    rows = (
+        db.execute(
+            select(Account)
+            .where(Account.id.in_(unique_ids))
+            .order_by(Account.id.asc())
+            .with_for_update()
+        )
+        .scalars()
+        .all()
+    )
+    return {acc.id: acc for acc in rows}
 
 
 def get_accounts_with_balances(db: Session) -> list[AccountRead]:
@@ -118,23 +193,16 @@ def _to_transaction_read(tx: Transaction) -> TransactionRead:
 
 
 def create_transaction(db: Session, payload: TransactionCreate) -> TransactionRead:
-    """Validate business rules and persist a new transaction."""
+    """Atomically validate rules, check balance under lock, and insert a transaction."""
     amount = _q(payload.amount)
     if amount <= Decimal("0.00"):
         raise ValidationError("Amount must be greater than 0.")
-
-    account = db.get(Account, payload.account_id)
-    if account is None or not account.is_active:
-        raise NotFoundError("Account not found.")
 
     if payload.type == "transfer":
         if payload.to_account_id is None:
             raise ValidationError("Transfer requires a destination account (to_account_id).")
         if payload.to_account_id == payload.account_id:
             raise ValidationError("Transfer source and destination accounts must be different.")
-        to_account = db.get(Account, payload.to_account_id)
-        if to_account is None or not to_account.is_active:
-            raise NotFoundError("Destination account not found.")
         if payload.direction is not None:
             raise ValidationError("Direction is only allowed for adjustment transactions.")
         if payload.category_id is not None:
@@ -153,7 +221,26 @@ def create_transaction(db: Session, payload: TransactionCreate) -> TransactionRe
     elif payload.type in {"income", "expense"}:
         if payload.direction is not None:
             raise ValidationError("Direction is only allowed for adjustment transactions.")
-        if payload.category_id is not None:
+
+    # Lock involved account row(s) first inside the single DB transaction so
+    # concurrent requests cannot read a stale balance and overspend.
+    lock_ids = [payload.account_id]
+    if payload.to_account_id is not None:
+        lock_ids.append(payload.to_account_id)
+
+    try:
+        locked_accounts = _lock_accounts(db, lock_ids)
+        account = locked_accounts.get(payload.account_id)
+        if account is None or not account.is_active:
+            raise NotFoundError("Account not found.")
+
+        if payload.type == "transfer":
+            assert payload.to_account_id is not None
+            to_account = locked_accounts.get(payload.to_account_id)
+            if to_account is None or not to_account.is_active:
+                raise NotFoundError("Destination account not found.")
+
+        if payload.type in {"income", "expense"} and payload.category_id is not None:
             category = db.get(Category, payload.category_id)
             if category is None:
                 raise NotFoundError("Category not found.")
@@ -163,30 +250,32 @@ def create_transaction(db: Session, payload: TransactionCreate) -> TransactionRe
                     f"transaction type '{payload.type}'."
                 )
 
-    if payload.type == "expense" and (account.type == "broker" or account.name == "Broker Account"):
-        raise ValidationError("Expenses cannot be recorded on the Broker Account.")
+        if payload.type == "expense" and (account.type == "broker" or account.name == "Broker Account"):
+            raise ValidationError("Expenses cannot be recorded on the Broker Account.")
 
-    if payload.type in {"expense", "transfer"} and account.type in {"bank", "cash"}:
-        balances = compute_account_balances(db)
-        current_balance = balances.get(account.id, Decimal("0.00"))
-        if current_balance - amount < Decimal("0.00"):
-            raise ValidationError(
-                f"Insufficient balance in '{account.name}': "
-                f"available Rs {current_balance:.2f}, attempted Rs {amount:.2f}."
-            )
+        if payload.type in {"expense", "transfer"} and account.type in {"bank", "cash"}:
+            current_balance = _compute_single_account_balance(db, account, lock_rows=True)
+            if current_balance - amount < Decimal("0.00"):
+                raise ValidationError(
+                    f"Insufficient balance in '{account.name}': "
+                    f"available Rs {current_balance:.2f}, attempted Rs {amount:.2f}."
+                )
 
-    tx = Transaction(
-        date=payload.date,
-        amount=amount,
-        type=payload.type,
-        direction=payload.direction,
-        account_id=payload.account_id,
-        to_account_id=payload.to_account_id,
-        category_id=payload.category_id,
-        note=payload.note,
-    )
-    db.add(tx)
-    db.commit()
+        tx = Transaction(
+            date=payload.date,
+            amount=amount,
+            type=payload.type,
+            direction=payload.direction,
+            account_id=payload.account_id,
+            to_account_id=payload.to_account_id,
+            category_id=payload.category_id,
+            note=payload.note,
+        )
+        db.add(tx)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
     created = db.execute(
         select(Transaction)
@@ -240,12 +329,43 @@ def list_transactions(
 
 
 def delete_transaction(db: Session, transaction_id: int) -> None:
-    """Delete a transaction by ID."""
-    tx = db.get(Transaction, transaction_id)
-    if tx is None:
-        raise NotFoundError("Transaction not found.")
-    db.delete(tx)
-    db.commit()
+    """Atomically delete a transaction if doing so keeps all affected balances non-negative."""
+    try:
+        tx = db.execute(
+            select(Transaction).where(Transaction.id == transaction_id).with_for_update()
+        ).scalar_one_or_none()
+        if tx is None:
+            raise NotFoundError("Transaction not found.")
+
+        affected_ids = [tx.account_id]
+        if tx.to_account_id is not None:
+            affected_ids.append(tx.to_account_id)
+
+        locked_accounts = _lock_accounts(db, affected_ids)
+
+        for acc_id in sorted(set(affected_ids)):
+            account = locked_accounts[acc_id]
+            current_balance = _compute_single_account_balance(db, account, lock_rows=True)
+            tx_effect = _signed_effect_for_account(
+                acc_id,
+                tx.account_id,
+                tx.to_account_id,
+                tx.type,
+                tx.direction,
+                tx.amount,
+            )
+            projected_balance = _q(current_balance - tx_effect)
+            if projected_balance < Decimal("0.00"):
+                raise ValidationError(
+                    f"Cannot delete transaction #{tx.id}: doing so would make "
+                    f"'{account.name}' balance negative (Rs {projected_balance:.2f})."
+                )
+
+        db.delete(tx)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def get_period_report(

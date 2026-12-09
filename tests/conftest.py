@@ -1,8 +1,9 @@
-"""Pytest configuration and isolated temporary DB test client."""
+"""Pytest configuration, MySQL test database safety guards, and ASGI test client."""
 
 import asyncio
 from collections.abc import Generator
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -10,13 +11,80 @@ from urllib.parse import urlencode
 
 import anyio
 from anyio.from_thread import start_blocking_portal
+from dotenv import load_dotenv
 import pytest
+from sqlalchemy import Engine, delete
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session, sessionmaker
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.database import Base, create_db_engine, create_session_factory  # noqa: E402
 from backend.main import create_app  # noqa: E402
+from backend.models import Account, Category, Transaction  # noqa: E402
+from backend.seed import seed_data  # noqa: E402
+
+
+def validate_test_database_url(
+    test_database_url: str | None,
+    real_database_url: str | None = None,
+) -> str:
+    """Enforce that tests only execute against a dedicated MySQL *_test database."""
+    if not test_database_url or not test_database_url.strip():
+        raise RuntimeError(
+            "Refusing to run tests: TEST_DATABASE_URL is not set. "
+            "Set TEST_DATABASE_URL in .env (database name must end with '_test')."
+        )
+
+    cleaned_test_url = test_database_url.strip()
+    parsed_test = make_url(cleaned_test_url)
+
+    if parsed_test.get_backend_name() != "mysql":
+        raise RuntimeError(
+            f"Refusing to run tests: TEST_DATABASE_URL must use MySQL, "
+            f"got '{parsed_test.get_backend_name()}'."
+        )
+
+    test_db_name = (parsed_test.database or "").strip()
+    if not test_db_name.endswith("_test"):
+        raise RuntimeError(
+            f"Refusing to run tests: database name '{test_db_name}' in TEST_DATABASE_URL "
+            "must end with '_test'."
+        )
+
+    if real_database_url and real_database_url.strip():
+        cleaned_real_url = real_database_url.strip()
+        parsed_real = make_url(cleaned_real_url)
+        if cleaned_test_url == cleaned_real_url or (
+            (parsed_test.host or "localhost") == (parsed_real.host or "localhost")
+            and (parsed_test.port or 3306) == (parsed_real.port or 3306)
+            and test_db_name == (parsed_real.database or "").strip()
+        ):
+            raise RuntimeError(
+                "Refusing to run tests: TEST_DATABASE_URL must point to a separate "
+                "database from DATABASE_URL."
+            )
+
+    return cleaned_test_url
+
+
+def get_validated_test_database_url() -> str:
+    """Load .env and validate TEST_DATABASE_URL (never falling back to DATABASE_URL)."""
+    load_dotenv(PROJECT_ROOT / ".env")
+    return validate_test_database_url(
+        os.getenv("TEST_DATABASE_URL"),
+        os.getenv("DATABASE_URL"),
+    )
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:  # noqa: ARG001
+    """Refuse to start the test session unless TEST_DATABASE_URL passes safety checks."""
+    try:
+        get_validated_test_database_url()
+    except RuntimeError as exc:
+        raise pytest.UsageError(str(exc)) from exc
 
 
 class ASGITestResponse:
@@ -186,16 +254,49 @@ class ASGITestClient:
         return self.request("DELETE", path)
 
 
-@pytest.fixture()
-def test_db_url(tmp_path: Path) -> str:
-    """Return an isolated temporary SQLite database URL for each test."""
-    db_file = tmp_path / "test_wealth.db"
-    return f"sqlite:///{db_file.as_posix()}"
+@pytest.fixture(scope="session")
+def test_db_url() -> str:
+    """Return the validated TEST_DATABASE_URL for the test session."""
+    return get_validated_test_database_url()
+
+
+@pytest.fixture(scope="session")
+def db_engine(test_db_url: str) -> Generator[Engine, None, None]:
+    """Create tables once before the test session and dispose the engine afterward."""
+    engine = create_db_engine(test_db_url)
+    Base.metadata.create_all(bind=engine)
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def session_factory(db_engine: Engine) -> sessionmaker[Session]:
+    """Provide a SQLAlchemy session factory bound to the test database."""
+    return create_session_factory(db_engine)
+
+
+@pytest.fixture(autouse=True)
+def clean_tables_between_tests(session_factory: sessionmaker[Session]) -> Generator[None, None, None]:
+    """Clean all rows and re-seed fresh data before every test."""
+    with session_factory() as db:
+        db.execute(delete(Transaction))
+        db.execute(delete(Category))
+        db.execute(delete(Account))
+        db.commit()
+        seed_data(db)
+    yield
+    with session_factory() as db:
+        db.execute(delete(Transaction))
+        db.execute(delete(Category))
+        db.execute(delete(Account))
+        db.commit()
 
 
 @pytest.fixture()
 def client(test_db_url: str) -> Generator[ASGITestClient, None, None]:
-    """Yield a FastAPI test client backed by a fresh temporary SQLite database."""
+    """Yield a FastAPI test client backed by TEST_DATABASE_URL."""
     test_app = create_app(database_url=test_db_url)
     with ASGITestClient(test_app) as test_client:
         yield test_client

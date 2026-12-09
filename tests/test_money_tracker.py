@@ -1,11 +1,18 @@
-"""Phase 1 money tracker core tests using a temporary SQLite database."""
+"""Phase 1 money tracker core tests backed by TEST_DATABASE_URL (MySQL)."""
 
+from concurrent.futures import ThreadPoolExecutor
+import datetime
 from decimal import Decimal
+import threading
 
-from backend.database import create_db_engine, create_session_factory, init_db
+import pytest
+from sqlalchemy.orm import Session, sessionmaker
+
+from backend import services
 from backend.models import Account
+from backend.schemas import TransactionCreate
 from backend.seed import seed_data
-from tests.conftest import ASGITestClient
+from tests.conftest import ASGITestClient, validate_test_database_url
 
 
 def _accounts_by_name(client: ASGITestClient) -> dict[str, dict]:
@@ -20,7 +27,36 @@ def _categories_by_name(client: ASGITestClient) -> dict[str, dict]:
     return {cat["name"]: cat for cat in resp.json()}
 
 
-def test_seed_data_created_once(test_db_url: str, client: ASGITestClient) -> None:
+def test_database_url_safety_guards() -> None:
+    """Verify TEST_DATABASE_URL validation refuses unsafe or missing configurations."""
+    with pytest.raises(RuntimeError, match="not set"):
+        validate_test_database_url(None, "mysql+pymysql://u:p@localhost:3306/wealth")
+
+    with pytest.raises(RuntimeError, match="_test"):
+        validate_test_database_url(
+            "mysql+pymysql://u:p@localhost:3306/wealth_tracking",
+            "mysql+pymysql://u:p@localhost:3306/prod_db",
+        )
+
+    with pytest.raises(RuntimeError, match="separate database"):
+        validate_test_database_url(
+            "mysql+pymysql://u:p@localhost:3306/wealth_test",
+            "mysql+pymysql://u:p@localhost:3306/wealth_test",
+        )
+
+    assert (
+        validate_test_database_url(
+            "mysql+pymysql://u:p@localhost:3306/wealth_tracking_test",
+            "mysql+pymysql://u:p@localhost:3306/wealth_tracking",
+        )
+        == "mysql+pymysql://u:p@localhost:3306/wealth_tracking_test"
+    )
+
+
+def test_seed_data_created_once(
+    session_factory: sessionmaker[Session],
+    client: ASGITestClient,
+) -> None:
     """Startup creates the 6 buckets and 10 categories without duplicating on re-seed."""
     accounts = _accounts_by_name(client)
     assert set(accounts.keys()) == {
@@ -52,116 +88,120 @@ def test_seed_data_created_once(test_db_url: str, client: ASGITestClient) -> Non
     assert income_cats == {"Salary", "Other Income"}
 
     # Calling seed_data again on non-empty tables must not duplicate rows.
-    engine = create_db_engine(test_db_url)
-    session_factory = create_session_factory(engine)
     with session_factory() as db:
         seed_data(db)
-    engine.dispose()
 
     assert len(_accounts_by_name(client)) == 6
     assert len(_categories_by_name(client)) == 10
 
 
 def test_balance_after_income_expense_transfer_adjustment(
-    test_db_url: str,
+    session_factory: sessionmaker[Session],
     client: ASGITestClient,
 ) -> None:
     """Balances reflect opening_balance + income - expense + transfers + signed adjustments."""
-    # Set an opening balance on Cash Reserve to verify opening_balance is included.
-    engine = create_db_engine(test_db_url)
-    session_factory = create_session_factory(engine)
-    init_db(engine, session_factory)
     with session_factory() as db:
         cash_reserve = db.query(Account).filter(Account.name == "Cash Reserve").one()
         cash_reserve.opening_balance = Decimal("1000.00")
         db.commit()
-    engine.dispose()
 
     accounts = _accounts_by_name(client)
     categories = _categories_by_name(client)
 
     # 1. Income into Bank B: +5000.00
-    r = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-01",
-            "amount": "5000.00",
-            "type": "income",
-            "account_id": accounts["Bank B"]["id"],
-            "category_id": categories["Salary"]["id"],
-            "note": "December salary",
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-01",
+                "amount": "5000.00",
+                "type": "income",
+                "account_id": accounts["Bank B"]["id"],
+                "category_id": categories["Salary"]["id"],
+                "note": "December salary",
+            },
+        ).status_code
+        == 201
     )
-    assert r.status_code == 201
 
     # 2. Expense from Bank B: -1250.50 -> Bank B = 3749.50
-    r = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-02",
-            "amount": "1250.50",
-            "type": "expense",
-            "account_id": accounts["Bank B"]["id"],
-            "category_id": categories["Food"]["id"],
-            "note": "Groceries",
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-02",
+                "amount": "1250.50",
+                "type": "expense",
+                "account_id": accounts["Bank B"]["id"],
+                "category_id": categories["Food"]["id"],
+                "note": "Groceries",
+            },
+        ).status_code
+        == 201
     )
-    assert r.status_code == 201
 
     # 3. Transfer Bank B -> Bank A: 1500.00 -> Bank B = 2249.50, Bank A = 1500.00
-    r = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-03",
-            "amount": "1500.00",
-            "type": "transfer",
-            "account_id": accounts["Bank B"]["id"],
-            "to_account_id": accounts["Bank A"]["id"],
-            "note": "Broker funding",
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-03",
+                "amount": "1500.00",
+                "type": "transfer",
+                "account_id": accounts["Bank B"]["id"],
+                "to_account_id": accounts["Bank A"]["id"],
+                "note": "Broker funding",
+            },
+        ).status_code
+        == 201
     )
-    assert r.status_code == 201
 
     # 4. Transfer Bank A -> Broker Account: 1000.00 -> Bank A = 500.00, Broker = 1000.00
-    r = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-04",
-            "amount": "1000.00",
-            "type": "transfer",
-            "account_id": accounts["Bank A"]["id"],
-            "to_account_id": accounts["Broker Account"]["id"],
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-04",
+                "amount": "1000.00",
+                "type": "transfer",
+                "account_id": accounts["Bank A"]["id"],
+                "to_account_id": accounts["Broker Account"]["id"],
+            },
+        ).status_code
+        == 201
     )
-    assert r.status_code == 201
 
     # 5. Positive adjustment on Petty Cash: +250.00 -> Petty Cash = 250.00
-    r = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-05",
-            "amount": "250.00",
-            "type": "adjustment",
-            "direction": "plus",
-            "account_id": accounts["Petty Cash"]["id"],
-            "note": "Found cash",
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-05",
+                "amount": "250.00",
+                "type": "adjustment",
+                "direction": "plus",
+                "account_id": accounts["Petty Cash"]["id"],
+                "note": "Found cash",
+            },
+        ).status_code
+        == 201
     )
-    assert r.status_code == 201
 
     # 6. Negative adjustment on Cash Reserve (opening 1000.00): -150.25 -> 849.75
-    r = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-05",
-            "amount": "150.25",
-            "type": "adjustment",
-            "direction": "minus",
-            "account_id": accounts["Cash Reserve"]["id"],
-            "note": "Cash count shortage",
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-05",
+                "amount": "150.25",
+                "type": "adjustment",
+                "direction": "minus",
+                "account_id": accounts["Cash Reserve"]["id"],
+                "note": "Cash count shortage",
+            },
+        ).status_code
+        == 201
     )
-    assert r.status_code == 201
 
     summary_resp = client.get("/summary")
     assert summary_resp.status_code == 200
@@ -223,7 +263,6 @@ def test_overspending_is_rejected(client: ASGITestClient) -> None:
         },
     )
 
-    # Expense exceeding Bank B balance (300.00)
     exp_resp = client.post(
         "/transactions",
         json={
@@ -237,7 +276,6 @@ def test_overspending_is_rejected(client: ASGITestClient) -> None:
     assert exp_resp.status_code == 400
     assert "insufficient balance" in exp_resp.json()["detail"].lower()
 
-    # Outgoing transfer exceeding Bank B balance (300.00)
     tr_resp = client.post(
         "/transactions",
         json={
@@ -251,7 +289,6 @@ def test_overspending_is_rejected(client: ASGITestClient) -> None:
     assert tr_resp.status_code == 400
     assert "insufficient balance" in tr_resp.json()["detail"].lower()
 
-    # Cash account overspend on empty Petty Cash
     cash_resp = client.post(
         "/transactions",
         json={
@@ -265,11 +302,57 @@ def test_overspending_is_rejected(client: ASGITestClient) -> None:
     assert cash_resp.status_code == 400
     assert "insufficient balance" in cash_resp.json()["detail"].lower()
 
-    # Confirm balances remained unchanged after rejected operations.
     updated = _accounts_by_name(client)
     assert Decimal(updated["Bank B"]["current_balance"]) == Decimal("300.00")
     assert Decimal(updated["Bank C"]["current_balance"]) == Decimal("0.00")
     assert Decimal(updated["Petty Cash"]["current_balance"]) == Decimal("0.00")
+
+
+def test_concurrent_requests_cannot_overspend_account(
+    session_factory: sessionmaker[Session],
+    client: ASGITestClient,
+) -> None:
+    """Two simultaneous requests cannot both spend the same funds from an account."""
+    accounts = _accounts_by_name(client)
+    categories = _categories_by_name(client)
+
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-01",
+                "amount": "500.00",
+                "type": "income",
+                "account_id": accounts["Bank B"]["id"],
+                "category_id": categories["Salary"]["id"],
+            },
+        ).status_code
+        == 201
+    )
+
+    barrier = threading.Barrier(2)
+
+    def attempt_spend() -> str:
+        payload = TransactionCreate(
+            date=datetime.date(2026, 12, 2),
+            amount=Decimal("400.00"),
+            type="expense",
+            account_id=accounts["Bank B"]["id"],
+            category_id=categories["Food"]["id"],
+        )
+        with session_factory() as db:
+            barrier.wait(timeout=5.0)
+            try:
+                services.create_transaction(db, payload)
+                return "ok"
+            except services.ValidationError:
+                return "rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: attempt_spend(), range(2)))
+
+    assert sorted(results) == ["ok", "rejected"]
+    assert Decimal(_accounts_by_name(client)["Bank B"]["current_balance"]) == Decimal("100.00")
 
 
 def test_expense_on_broker_account_is_rejected(client: ASGITestClient) -> None:
@@ -277,7 +360,6 @@ def test_expense_on_broker_account_is_rejected(client: ASGITestClient) -> None:
     accounts = _accounts_by_name(client)
     categories = _categories_by_name(client)
 
-    # Fund Bank A -> Broker Account so Broker Account has 1000.00
     client.post(
         "/transactions",
         json={
@@ -318,55 +400,59 @@ def test_validation_rules_for_amount_destination_and_category(client: ASGITestCl
     accounts = _accounts_by_name(client)
     categories = _categories_by_name(client)
 
-    # Amount <= 0 rejected
-    resp_zero = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-01",
-            "amount": "0",
-            "type": "income",
-            "account_id": accounts["Bank B"]["id"],
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-01",
+                "amount": "0",
+                "type": "income",
+                "account_id": accounts["Bank B"]["id"],
+            },
+        ).status_code
+        == 422
     )
-    assert resp_zero.status_code == 422
 
-    # Non-transfer with to_account_id rejected
-    resp_to = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-01",
-            "amount": "100.00",
-            "type": "income",
-            "account_id": accounts["Bank B"]["id"],
-            "to_account_id": accounts["Bank C"]["id"],
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-01",
+                "amount": "100.00",
+                "type": "income",
+                "account_id": accounts["Bank B"]["id"],
+                "to_account_id": accounts["Bank C"]["id"],
+            },
+        ).status_code
+        == 400
     )
-    assert resp_to.status_code == 400
 
-    # Transfer missing to_account_id rejected
-    resp_missing_to = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-01",
-            "amount": "100.00",
-            "type": "transfer",
-            "account_id": accounts["Bank B"]["id"],
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-01",
+                "amount": "100.00",
+                "type": "transfer",
+                "account_id": accounts["Bank B"]["id"],
+            },
+        ).status_code
+        == 400
     )
-    assert resp_missing_to.status_code == 400
 
-    # Category kind mismatch rejected (expense category on income)
-    resp_cat_mismatch = client.post(
-        "/transactions",
-        json={
-            "date": "2026-12-01",
-            "amount": "100.00",
-            "type": "income",
-            "account_id": accounts["Bank B"]["id"],
-            "category_id": categories["Food"]["id"],
-        },
+    assert (
+        client.post(
+            "/transactions",
+            json={
+                "date": "2026-12-01",
+                "amount": "100.00",
+                "type": "income",
+                "account_id": accounts["Bank B"]["id"],
+                "category_id": categories["Food"]["id"],
+            },
+        ).status_code
+        == 400
     )
-    assert resp_cat_mismatch.status_code == 400
 
 
 def test_period_report_totals_are_correct(client: ASGITestClient) -> None:
@@ -374,9 +460,7 @@ def test_period_report_totals_are_correct(client: ASGITestClient) -> None:
     accounts = _accounts_by_name(client)
     categories = _categories_by_name(client)
 
-    # Seed Bank B outside and inside target December range
     entries = [
-        # Outside range (Nov)
         {
             "date": "2026-11-25",
             "amount": "10000.00",
@@ -391,7 +475,6 @@ def test_period_report_totals_are_correct(client: ASGITestClient) -> None:
             "account_id": accounts["Bank B"]["id"],
             "category_id": categories["Food"]["id"],
         },
-        # Inside range (Dec 1 - Dec 10)
         {
             "date": "2026-12-01",
             "amount": "4000.00",
@@ -420,7 +503,6 @@ def test_period_report_totals_are_correct(client: ASGITestClient) -> None:
             "account_id": accounts["Bank B"]["id"],
             "category_id": categories["Transport"]["id"],
         },
-        # Transfers & adjustments must NOT count as income or expense
         {
             "date": "2026-12-07",
             "amount": "1000.00",
@@ -458,7 +540,7 @@ def test_period_report_totals_are_correct(client: ASGITestClient) -> None:
 
 
 def test_list_transactions_filters_order_and_delete(client: ASGITestClient) -> None:
-    """GET /transactions returns newest first with filters, and DELETE removes entries."""
+    """GET /transactions returns newest first with filters, and DELETE checks balances."""
     accounts = _accounts_by_name(client)
     categories = _categories_by_name(client)
 
@@ -498,25 +580,27 @@ def test_list_transactions_filters_order_and_delete(client: ASGITestClient) -> N
 
     all_resp = client.get("/transactions")
     assert all_resp.status_code == 200
-    ids_newest_first = [item["id"] for item in all_resp.json()]
-    assert ids_newest_first == [t3["id"], t2["id"], t1["id"]]
+    assert [item["id"] for item in all_resp.json()] == [t3["id"], t2["id"], t1["id"]]
 
-    # Filtering by Bank A includes the incoming transfer t3
     bank_a_resp = client.get("/transactions", params={"account_id": accounts["Bank A"]["id"]})
     assert [item["id"] for item in bank_a_resp.json()] == [t3["id"]]
 
-    # Filtering by type and category
     food_resp = client.get(
         "/transactions",
         params={"type": "expense", "category_id": categories["Food"]["id"]},
     )
     assert [item["id"] for item in food_resp.json()] == [t2["id"]]
 
-    # Delete t2 and verify Bank B balance increases by 400.00
+    # Deleting t1 (2000 income) while 1000 has already left Bank B would make Bank B -1000.00.
+    reject_del = client.delete(f"/transactions/{t1['id']}")
+    assert reject_del.status_code == 400
+    assert "negative" in reject_del.json()["detail"].lower()
+
+    # Delete t2 (expense) succeeds and restores 400.00 to Bank B.
     del_resp = client.delete(f"/transactions/{t2['id']}")
     assert del_resp.status_code == 200
     assert del_resp.json() == {"deleted": True, "id": t2["id"]}
     assert Decimal(_accounts_by_name(client)["Bank B"]["current_balance"]) == Decimal("1400.00")
 
-    # Deleting missing ID returns 404
+    # Deleting missing ID returns 404.
     assert client.delete(f"/transactions/{t2['id']}").status_code == 404

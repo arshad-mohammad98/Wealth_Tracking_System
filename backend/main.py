@@ -5,7 +5,9 @@ from contextlib import asynccontextmanager
 import datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine, text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
 
 from backend import services
 from backend.database import (
@@ -43,31 +45,49 @@ def _parse_optional_date(raw_value: str | None, field_name: str) -> datetime.dat
         ) from exc
 
 
-def health() -> dict[str, str]:
-    """Return service health status."""
-    return {"status": "ok"}
-
-
 def create_app(database_url: str | None = None) -> FastAPI:
     """Create and configure the FastAPI application."""
-    resolved_url = database_url or get_database_url()
-    engine = create_db_engine(resolved_url)
-    session_factory = create_session_factory(engine)
+    state: dict[str, Engine | sessionmaker[Session] | None] = {
+        "engine": None,
+        "session_factory": None,
+    }
+
+    def _ensure_db() -> tuple[Engine, sessionmaker[Session]]:
+        if state["engine"] is None or state["session_factory"] is None:
+            resolved_url = database_url or get_database_url()
+            engine = create_db_engine(resolved_url)
+            state["engine"] = engine
+            state["session_factory"] = create_session_factory(engine)
+        return state["engine"], state["session_factory"]  # type: ignore[return-value]
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+        engine, session_factory = _ensure_db()
         init_db(engine, session_factory)
         try:
             yield
         finally:
             engine.dispose()
+            state["engine"] = None
+            state["session_factory"] = None
 
     def get_db() -> Generator[Session, None, None]:
+        _, session_factory = _ensure_db()
         yield from get_db_from_factory(session_factory)
 
     application = FastAPI(title="Wealth_Tracking_System", lifespan=lifespan)
 
-    application.add_api_route("/health", health, methods=["GET"])
+    @application.get("/health")
+    def health(db: Session = Depends(get_db)) -> dict[str, str]:
+        """Verify database connectivity and return service health status."""
+        try:
+            db.execute(text("SELECT 1"))
+        except SQLAlchemyError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Database connection failed: {exc}",
+            ) from exc
+        return {"status": "ok", "database": "connected"}
 
     @application.get("/accounts", response_model=list[AccountRead])
     def read_accounts(db: Session = Depends(get_db)) -> list[AccountRead]:
@@ -134,11 +154,13 @@ def create_app(database_url: str | None = None) -> FastAPI:
         transaction_id: int,
         db: Session = Depends(get_db),
     ) -> DeleteResponse:
-        """Delete a transaction by ID."""
+        """Delete a transaction if removing it leaves all account balances non-negative."""
         try:
             services.delete_transaction(db, transaction_id)
         except services.NotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         return DeleteResponse(deleted=True, id=transaction_id)
 
     @application.get("/report/period", response_model=PeriodReportRead)

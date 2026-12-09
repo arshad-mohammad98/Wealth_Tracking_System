@@ -1,6 +1,8 @@
 fastapi
 uvicorn
 sqlalchemy
+pymysql
+cryptography
 streamlit
 pandas
 python-dotenv
