@@ -12,6 +12,9 @@ TransactionType = Literal["income", "expense", "transfer", "adjustment"]
 AdjustmentDirection = Literal["plus", "minus"]
 RiskTier = Literal["safe", "moderate", "high"]
 TradeSide = Literal["buy", "sell"]
+RuleType = Literal["stop_loss", "trailing", "profit_target", "price_stale", "fetch_error"]
+RuleStatus = Literal["OK", "NEAR", "TRIGGERED", "INACTIVE", "NO_HOLDING", "NO_PRICE"]
+PriceFreshness = Literal["FRESH", "STALE", "MISSING"]
 
 TWO_PLACES = Decimal("0.01")
 
@@ -142,6 +145,7 @@ class StockCreate(BaseModel):
     """Request body to register a new stock in the portfolio."""
 
     symbol: str = Field(min_length=1, max_length=32)
+    yahoo_symbol: str | None = Field(default=None, max_length=40)
     name: str = Field(min_length=1, max_length=150)
     risk_tier: RiskTier
     target_pct: Decimal = Field(ge=Decimal("0"), le=Decimal("100"))
@@ -155,6 +159,14 @@ class StockCreate(BaseModel):
         if not cleaned:
             raise ValueError("Stock symbol cannot be blank.")
         return cleaned
+
+    @field_validator("yahoo_symbol")
+    @classmethod
+    def normalize_yahoo_symbol(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        return cleaned if cleaned else None
 
     @field_validator("name")
     @classmethod
@@ -184,6 +196,7 @@ class StockUpdate(BaseModel):
     """Request body to edit an existing stock."""
 
     symbol: str = Field(min_length=1, max_length=32)
+    yahoo_symbol: str | None = Field(default=None, max_length=40)
     name: str = Field(min_length=1, max_length=150)
     risk_tier: RiskTier
     target_pct: Decimal = Field(ge=Decimal("0"), le=Decimal("100"))
@@ -196,6 +209,14 @@ class StockUpdate(BaseModel):
         if not cleaned:
             raise ValueError("Stock symbol cannot be blank.")
         return cleaned
+
+    @field_validator("yahoo_symbol")
+    @classmethod
+    def normalize_yahoo_symbol(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        return cleaned if cleaned else None
 
     @field_validator("name")
     @classmethod
@@ -232,11 +253,14 @@ class StockRead(BaseModel):
 
     id: int
     symbol: str
+    yahoo_symbol: str | None
     name: str
     risk_tier: RiskTier
     target_pct: Decimal
     current_price: Decimal | None
+    highest_price_since_buy: Decimal | None
     price_updated_at: datetime.datetime | None
+    price_updated_at_ist: str | None = None
     is_active: bool
     warning: str | None = None
 
@@ -290,18 +314,153 @@ class StockTradeRead(BaseModel):
     created_at: datetime.datetime
 
 
-class PortfolioItemRead(BaseModel):
-    """Computed holding, P/L, allocation, drift, and affordability row per stock."""
+class StopLossRuleUpdate(BaseModel):
+    """Request body to create or update a stock's stop-loss/profit-target rule."""
+
+    stop_loss_pct: Decimal = Field(gt=Decimal("0"), le=Decimal("99"))
+    trailing_pct: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("99"))
+    profit_target_pct: Decimal | None = Field(default=None, gt=Decimal("0"), le=Decimal("1000"))
+    is_active: bool = True
+    cooldown_hours: int = Field(default=24, ge=0, le=720)
+
+    @field_validator("stop_loss_pct")
+    @classmethod
+    def validate_stop_loss(cls, value: Decimal) -> Decimal:
+        q = _validate_decimal_scale(value, field_label="stop_loss_pct", allow_zero=False)
+        if q > Decimal("99.00"):
+            raise ValueError("stop_loss_pct cannot exceed 99.00.")
+        return q
+
+    @field_validator("trailing_pct")
+    @classmethod
+    def validate_trailing(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        q = _validate_decimal_scale(value, field_label="trailing_pct", allow_zero=False)
+        if q > Decimal("99.00"):
+            raise ValueError("trailing_pct cannot exceed 99.00.")
+        return q
+
+    @field_validator("profit_target_pct")
+    @classmethod
+    def validate_profit_target(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        q = _validate_decimal_scale(value, field_label="profit_target_pct", allow_zero=False)
+        if q > Decimal("1000.00"):
+            raise ValueError("profit_target_pct cannot exceed 1000.00.")
+        return q
+
+
+class StopLossRuleRead(BaseModel):
+    """Stop-loss rule response payload."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    stock_id: int
+    stock_symbol: str
+    stock_name: str
+    risk_tier: RiskTier
+    stop_loss_pct: Decimal
+    trailing_pct: Decimal | None
+    profit_target_pct: Decimal | None
+    is_active: bool
+    cooldown_hours: int
+    last_alerted_at: datetime.datetime | None
+    last_alerted_at_ist: str | None = None
+
+
+class PriceHistoryRead(BaseModel):
+    """Historical price point."""
+
+    id: int
+    stock_id: int
+    symbol: str
+    price: Decimal
+    fetched_at: datetime.datetime
+    fetched_at_ist: str
+
+
+class AlertLogRead(BaseModel):
+    """Alert log record."""
+
+    id: int
+    stock_id: int
+    stock_symbol: str
+    stock_name: str
+    rule_type: RuleType
+    trigger_price: Decimal | None
+    reference_price: Decimal | None
+    change_pct: Decimal | None
+    message: str
+    sent_ok: bool
+    created_at: datetime.datetime
+    created_at_ist: str
+
+
+class TestAlertResponse(BaseModel):
+    """Response payload for POST /alerts/test."""
+
+    sent_ok: bool
+    detail: str
+    message: str
+
+
+class PriceRefreshResponse(BaseModel):
+    """Summary of manual or scheduled price refresh + rule evaluation."""
+
+    updated_symbols: list[str]
+    skipped_symbols: dict[str, str]
+    errors: dict[str, str]
+    alerts_created: int
+    alerts_sent_ok: int
+
+
+class StaleStockInfo(BaseModel):
+    """Information about a stock whose price is currently stale or missing."""
 
     stock_id: int
     symbol: str
+    name: str
+    yahoo_symbol: str | None
+    price_updated_at: datetime.datetime | None
+    price_updated_at_ist: str | None
+
+
+class MonitoringStatusRead(BaseModel):
+    """Background monitoring scheduler status."""
+
+    status: Literal["running", "paused"]
+    is_paused: bool
+    interval_minutes: int
+    market_hours_now: bool
+    last_run_at: datetime.datetime | None
+    last_run_at_ist: str | None
+    last_success: bool | None
+    last_message: str | None
+    next_run_at: datetime.datetime | None
+    next_run_at_ist: str | None
+    stale_stocks: list[StaleStockInfo]
+
+
+class PortfolioItemRead(BaseModel):
+    """Computed holding, P/L, allocation, drift, affordability, and rule status per stock."""
+
+    stock_id: int
+    symbol: str
+    yahoo_symbol: str | None
     name: str
     risk_tier: RiskTier
     is_active: bool
     quantity_held: int
     average_buy_price: Decimal
     current_price: Decimal | None
+    highest_price_since_buy: Decimal | None
     price_updated_at: datetime.datetime | None
+    price_updated_at_ist: str | None
+    price_freshness: PriceFreshness
+    is_price_stale: bool
     invested_amount: Decimal
     current_value: Decimal | None
     unrealized_pl: Decimal | None
@@ -317,6 +476,9 @@ class PortfolioItemRead(BaseModel):
     leftover_cash: Decimal | None
     not_affordable: bool
     affordability_status: str
+    stop_loss_price: Decimal | None
+    distance_to_stop_pct: Decimal | None
+    rule_status: RuleStatus
 
 
 class PortfolioRead(BaseModel):
@@ -336,17 +498,21 @@ class PortfolioRead(BaseModel):
 
 
 class SettingsRead(BaseModel):
-    """Portfolio configuration settings."""
+    """Portfolio and monitoring configuration settings."""
 
     portfolio_budget: Decimal
     drift_threshold: Decimal
+    monitor_interval_minutes: int
+    monitoring_paused: bool
 
 
 class SettingsUpdate(BaseModel):
-    """Request body to update portfolio budget and/or drift threshold."""
+    """Request body to update portfolio or monitoring settings."""
 
     portfolio_budget: Decimal | None = Field(default=None, gt=Decimal("0"))
     drift_threshold: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
+    monitor_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
+    monitoring_paused: bool | None = None
 
     @field_validator("portfolio_budget")
     @classmethod

@@ -4,7 +4,7 @@ from collections.abc import Generator
 import os
 
 from dotenv import load_dotenv
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -44,12 +44,34 @@ def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autocommit=False, autoflush=False, class_=Session)
 
 
+def _ensure_stock_columns(engine: Engine) -> None:
+    """Idempotently add Phase 3 columns to existing stocks table if missing."""
+    inspector = inspect(engine)
+    if not inspector.has_table("stocks"):
+        return
+
+    existing_cols = {col["name"] for col in inspector.get_columns("stocks")}
+    statements: list[str] = []
+    if "yahoo_symbol" not in existing_cols:
+        statements.append("ALTER TABLE stocks ADD COLUMN yahoo_symbol VARCHAR(40) NULL")
+    if "highest_price_since_buy" not in existing_cols:
+        statements.append(
+            "ALTER TABLE stocks ADD COLUMN highest_price_since_buy NUMERIC(12, 2) NULL"
+        )
+
+    if statements:
+        with engine.begin() as conn:
+            for stmt in statements:
+                conn.execute(text(stmt))
+
+
 def init_db(engine: Engine, session_factory: sessionmaker[Session]) -> None:
-    """Create all tables if missing and populate initial seed data if empty."""
+    """Create missing tables, apply column additions, and populate default seed data."""
     from backend import models  # noqa: F401
     from backend.seed import seed_data
 
     Base.metadata.create_all(bind=engine)
+    _ensure_stock_columns(engine)
     with session_factory() as db:
         seed_data(db)
 

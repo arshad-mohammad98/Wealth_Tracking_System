@@ -3,6 +3,7 @@ uvicorn
 sqlalchemy
 pymysql
 cryptography
+yfinance
 streamlit
 pandas
 python-dotenv

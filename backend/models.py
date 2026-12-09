@@ -1,6 +1,6 @@
 """SQLAlchemy ORM models for the Wealth_Tracking_System money tracker and portfolio."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
@@ -17,16 +17,13 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database import Base
+from backend.time_utils import utc_now_naive
 
 MYSQL_TABLE_ARGS: dict[str, str] = {
     "mysql_engine": "InnoDB",
     "mysql_charset": "utf8mb4",
     "mysql_collate": "utf8mb4_unicode_ci",
 }
-
-
-def _utc_now_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Account(Base):
@@ -77,7 +74,7 @@ class Transaction(Base):
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, default=_utc_now_naive
+        DateTime, nullable=False, default=utc_now_naive
     )
 
     account: Mapped[Account] = relationship(foreign_keys=[account_id])
@@ -93,10 +90,14 @@ class Stock(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     symbol: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    yahoo_symbol: Mapped[str | None] = mapped_column(String(40), nullable=True)
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     risk_tier: Mapped[str] = mapped_column(String(20), nullable=False)
     target_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     current_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    highest_price_since_buy: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2), nullable=True
+    )
     price_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
@@ -122,14 +123,75 @@ class StockTrade(Base):
     )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, default=_utc_now_naive
+        DateTime, nullable=False, default=utc_now_naive
+    )
+
+    stock: Mapped[Stock] = relationship(foreign_keys=[stock_id])
+
+
+class StopLossRule(Base):
+    """Stop-loss, trailing stop, and profit-target alerting rule per stock."""
+
+    __tablename__ = "stop_loss_rules"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stock_id: Mapped[int] = mapped_column(ForeignKey("stocks.id"), unique=True, nullable=False)
+    stop_loss_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    trailing_pct: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    profit_target_pct: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    cooldown_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=24)
+    last_alerted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    stock: Mapped[Stock] = relationship(foreign_keys=[stock_id])
+
+
+class PriceHistory(Base):
+    """Historical fetched prices per stock."""
+
+    __tablename__ = "price_history"
+    __table_args__ = (
+        Index("ix_price_history_stock_fetched", "stock_id", "fetched_at"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stock_id: Mapped[int] = mapped_column(ForeignKey("stocks.id"), nullable=False)
+    price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now_naive
+    )
+
+    stock: Mapped[Stock] = relationship(foreign_keys=[stock_id])
+
+
+class AlertLog(Base):
+    """Audit log of all rule and price monitoring alert attempts."""
+
+    __tablename__ = "alerts_log"
+    __table_args__ = (
+        Index("ix_alerts_log_stock_created", "stock_id", "created_at"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stock_id: Mapped[int] = mapped_column(ForeignKey("stocks.id"), nullable=False)
+    rule_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    trigger_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    reference_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    change_pct: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    sent_ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now_naive
     )
 
     stock: Mapped[Stock] = relationship(foreign_keys=[stock_id])
 
 
 class Setting(Base):
-    """Key/value application configuration (e.g., portfolio budget, drift threshold)."""
+    """Key/value application configuration."""
 
     __tablename__ = "settings"
     __table_args__ = MYSQL_TABLE_ARGS
@@ -137,5 +199,5 @@ class Setting(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(String(255), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, default=_utc_now_naive, onupdate=_utc_now_naive
+        DateTime, nullable=False, default=utc_now_naive, onupdate=utc_now_naive
     )

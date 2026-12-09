@@ -2,7 +2,7 @@
 
 ## Overview
 
-`Wealth_Tracking_System` is a personal wealth management system built with FastAPI, SQLAlchemy, MySQL, and Streamlit to organize cash and investment accounts into dedicated buckets, manage a target stock portfolio allocation with manual prices and trade tracking, and monitor net worth without double counting.
+`Wealth_Tracking_System` is a personal wealth management system built with FastAPI, SQLAlchemy, MySQL, APScheduler, and Streamlit to organize cash and investment accounts into dedicated buckets, manage a target stock portfolio allocation, track live prices, and send alert-only stop-loss notifications via Telegram.
 
 ---
 
@@ -23,13 +23,13 @@ Funds are separated into six distinct buckets by purpose:
 
 Default portfolio budget of **Rs 3,000** (configurable via `settings`) split across risk tiers:
 
-| Holding | Risk Profile | Target Allocation | Target Amount (Rs 3,000 base) |
-| :--- | :--- | :---: | :---: |
-| Stock 1 | Safe | 40% | Rs 1,200 |
-| Stock 2 | Moderate | 25% | Rs 750 |
-| Stock 3 | Moderate | 25% | Rs 750 |
-| Stock 4 | High risk | 10% | Rs 300 |
-| **Total** | | **100%** | **Rs 3,000** |
+| Holding | Risk Profile | Target Allocation | Target Amount (Rs 3,000 base) | Default Stop-Loss |
+| :--- | :--- | :---: | :---: | :---: |
+| Stock 1 | Safe | 40% | Rs 1,200 | 5% |
+| Stock 2 | Moderate | 25% | Rs 750 | 8% |
+| Stock 3 | Moderate | 25% | Rs 750 | 8% |
+| Stock 4 | High risk | 10% | Rs 300 | 15% |
+| **Total** | | **100%** | **Rs 3,000** | |
 
 ---
 
@@ -48,9 +48,14 @@ Default portfolio budget of **Rs 3,000** (configurable via `settings`) split acr
 - Allocation engine with editable portfolio budget, target allocation warnings, drift threshold detection, and share affordability (`NOT AFFORDABLE` detection)
 - Streamlit **Portfolio**, **Manage Stocks**, **Trades**, and **Affordability** pages
 
+### Phase 3 — Live Prices & Stop-Loss Alerts (Alert Only) (Implemented)
+- `stop_loss_rules`, `price_history`, and `alerts_log` tables, plus `stocks.yahoo_symbol` and `stocks.highest_price_since_buy`
+- Batch live price fetching via `yfinance` with bad-data protection (`<= 0` rejected; `> 30%` jumps require a second confirming fetch before saving) and manual price fallback
+- Pure rule engine supporting fixed stop-loss, trailing stop (tracking/resetting `highest_price_since_buy`), profit targets, cooldown windows, and `OK` / `NEAR` / `TRIGGERED` badges
+- APScheduler market-hours monitoring (Mon–Fri `09:15–15:30` IST) with pause/resume setting, UTC storage + IST display, and Telegram Bot API alerts (**alert only; no orders are ever placed**)
+- Streamlit **Portfolio** stop-loss columns, price history charts, **Refresh Prices**, **Monitoring** panel, **Rules** page, and **Alerts** page
+
 ### Upcoming Phases (Not Yet Implemented)
-- **Live Prices:** Automated market price feeds
-- **Stop-Loss Rules:** Downside threshold monitoring on portfolio holdings
-- **Rebalancing Suggestions:** Buy/sell action recommendations based on drift
+- **Rebalancing Suggestions:** Buy/sell action suggestions based on target vs. actual drift
 - **Goals with Deadlines:** Target savings and investment goal tracking
-- **Recurring Transfers & Alerts:** Automated schedules (`apscheduler`) and Telegram notifications
+- **Recurring Transfers & Reports:** Scheduled bucket-to-bucket transfer automation and summary reports

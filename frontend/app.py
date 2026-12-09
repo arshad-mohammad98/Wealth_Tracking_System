@@ -19,8 +19,10 @@ from frontend.api_client import BackendAPIError, BackendClient  # noqa: E402
 from frontend.formatting import format_inr  # noqa: E402
 from frontend.portfolio_pages import (  # noqa: E402
     render_affordability_page,
+    render_alerts_page,
     render_manage_stocks_page,
     render_portfolio_page,
+    render_rules_page,
     render_trades_page,
 )
 
@@ -34,6 +36,8 @@ PAGES = [
     "Manage Stocks",
     "Trades",
     "Affordability",
+    "Rules",
+    "Alerts",
 ]
 
 
@@ -486,7 +490,7 @@ def main() -> None:
         layout="wide",
     )
     st.title("Wealth_Tracking_System")
-    st.caption("Money Tracker & Portfolio Manager")
+    st.caption("Money Tracker, Portfolio Manager & Stop-Loss Alerts (Alert Only)")
 
     _show_flash_messages()
     page, client, is_online = _render_sidebar(DEFAULT_BACKEND_URL)
@@ -509,6 +513,10 @@ def main() -> None:
         render_trades_page(client)
     elif page == "Affordability":
         render_affordability_page(client)
+    elif page == "Rules":
+        render_rules_page(client)
+    elif page == "Alerts":
+        render_alerts_page(client)
 
 
 if __name__ == "__main__":

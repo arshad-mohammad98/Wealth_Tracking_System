@@ -392,7 +392,6 @@ def delete_transaction(db: Session, transaction_id: int) -> None:
         if tx_meta.to_account_id is not None:
             affected_ids.append(tx_meta.to_account_id)
 
-        # Lock accounts first, then the target transaction, to match create_transaction lock order.
         locked_accounts = _lock_accounts(db, affected_ids)
         tx = db.execute(
             select(Transaction).where(Transaction.id == transaction_id).with_for_update()

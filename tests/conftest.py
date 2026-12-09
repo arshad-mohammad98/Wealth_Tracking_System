@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import anyio
 from anyio.from_thread import start_blocking_portal
@@ -23,7 +23,17 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from backend.database import Base, create_db_engine, create_session_factory  # noqa: E402
 from backend.main import create_app  # noqa: E402
-from backend.models import Account, Category, Setting, Stock, StockTrade, Transaction  # noqa: E402
+from backend.models import (  # noqa: E402
+    Account,
+    AlertLog,
+    Category,
+    PriceHistory,
+    Setting,
+    Stock,
+    StockTrade,
+    StopLossRule,
+    Transaction,
+)
 from backend.seed import seed_data  # noqa: E402
 
 
@@ -179,8 +189,13 @@ class ASGITestClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> ASGITestResponse:
-        query_items = {k: v for k, v in (params or {}).items() if v is not None}
-        query_string = urlencode(query_items, doseq=True).encode("ascii")
+        split_url = urlsplit(path)
+        clean_path = split_url.path
+        merged_query: list[tuple[str, Any]] = parse_qsl(split_url.query, keep_blank_values=True)
+        for k, v in (params or {}).items():
+            if v is not None:
+                merged_query.append((k, v))
+        query_string = urlencode(merged_query, doseq=True).encode("ascii")
 
         headers: list[tuple[bytes, bytes]] = [(b"host", b"testserver")]
         body_bytes = b""
@@ -195,8 +210,8 @@ class ASGITestClient:
             "http_version": "1.1",
             "method": method.upper(),
             "scheme": "http",
-            "path": path,
-            "raw_path": path.encode("ascii"),
+            "path": clean_path,
+            "raw_path": clean_path.encode("ascii"),
             "query_string": query_string,
             "headers": headers,
             "client": ("127.0.0.1", 12345),
@@ -282,6 +297,9 @@ def session_factory(db_engine: Engine) -> sessionmaker[Session]:
 
 
 def _truncate_all_rows(db: Session) -> None:
+    db.execute(delete(AlertLog))
+    db.execute(delete(PriceHistory))
+    db.execute(delete(StopLossRule))
     db.execute(delete(StockTrade))
     db.execute(delete(Stock))
     db.execute(delete(Setting))
@@ -305,6 +323,6 @@ def clean_tables_between_tests(session_factory: sessionmaker[Session]) -> Genera
 @pytest.fixture()
 def client(test_db_url: str) -> Generator[ASGITestClient, None, None]:
     """Yield a FastAPI test client backed by TEST_DATABASE_URL."""
-    test_app = create_app(database_url=test_db_url)
+    test_app = create_app(database_url=test_db_url, enable_scheduler=False)
     with ASGITestClient(test_app) as test_client:
         yield test_client

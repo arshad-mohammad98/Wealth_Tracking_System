@@ -1,4 +1,4 @@
-"""Streamlit pages for Phase 2 portfolio management."""
+"""Streamlit pages for Phase 2 portfolio and Phase 3 live prices, rules, and alerts."""
 
 import datetime
 from decimal import Decimal
@@ -11,6 +11,7 @@ from frontend.api_client import BackendAPIError, BackendClient
 from frontend.formatting import format_inr
 
 RISK_TIERS = ["safe", "moderate", "high"]
+RULE_TYPES = ["stop_loss", "trailing", "profit_target", "price_stale", "fetch_error"]
 
 
 def _to_decimal(value: float | int | str | Decimal) -> Decimal:
@@ -35,8 +36,85 @@ def _pl_style(value: Decimal | None) -> str:
     return ""
 
 
+def _rule_status_style(status: str) -> str:
+    if status == "OK":
+        return "color: #15803d; font-weight: 700;"
+    if status == "NEAR":
+        return "color: #b45309; font-weight: 700;"
+    if status == "TRIGGERED":
+        return "color: #b91c1c; font-weight: 700;"
+    return "color: #6b7280;"
+
+
+def _freshness_style(freshness: str) -> str:
+    if freshness == "FRESH":
+        return "color: #15803d; font-weight: 600;"
+    if freshness == "STALE":
+        return "color: #b45309; font-weight: 700;"
+    return "color: #6b7280;"
+
+
+def render_monitoring_panel(client: BackendClient, *, key_prefix: str) -> None:
+    """Render monitoring status summary, pause/resume toggle, and last/next run times."""
+    try:
+        mon = client.get_monitoring_status()
+    except BackendAPIError as exc:
+        st.error(f"Failed to load monitoring status: {exc}")
+        return
+
+    with st.container(border=True):
+        c1, c2, c3, c4, c5 = st.columns([1.1, 1.4, 1.4, 1.1, 1.0])
+        status_label = "PAUSED" if mon["is_paused"] else "RUNNING"
+        c1.markdown(f"**Monitoring:** `{status_label}`")
+        c1.caption(f"Interval: {mon['interval_minutes']} min")
+        c2.markdown(f"**Last Run (IST):** {mon.get('last_run_at_ist') or 'Never'}")
+        if mon.get("last_message"):
+            c2.caption(mon["last_message"])
+        c3.markdown(f"**Next Run (IST):** {mon.get('next_run_at_ist') or '-'}")
+        c4.markdown(f"**Market Hours:** {'Open' if mon['market_hours_now'] else 'Closed'}")
+        btn_label = "Resume Monitoring" if mon["is_paused"] else "Pause Monitoring"
+        if c5.button(btn_label, key=f"{key_prefix}_toggle_mon"):
+            try:
+                client.update_settings({"monitoring_paused": not mon["is_paused"]})
+            except BackendAPIError as exc:
+                st.error(str(exc))
+            else:
+                state_txt = "resumed" if mon["is_paused"] else "paused"
+                st.session_state["flash_success"] = f"Monitoring {state_txt}."
+                st.rerun()
+
+        stale = mon.get("stale_stocks", [])
+        if stale and mon["market_hours_now"]:
+            stale_syms = ", ".join(s["symbol"] for s in stale)
+            st.warning(f"Stale or missing prices during market hours: {stale_syms}")
+
+
 def render_portfolio_page(client: BackendClient) -> None:
-    """Render the Portfolio overview, P/L table, and allocation drift status."""
+    """Render Portfolio overview, Refresh Prices, stop-loss badges, and price chart."""
+    render_monitoring_panel(client, key_prefix="portfolio")
+
+    col_title, col_refresh = st.columns([3, 1])
+    with col_title:
+        st.subheader("Holdings & Stop-Loss Status")
+    with col_refresh:
+        if st.button("Refresh Prices", type="primary", key="portfolio_refresh_prices"):
+            try:
+                res = client.refresh_prices()
+            except BackendAPIError as exc:
+                st.error(f"Price refresh failed: {exc}")
+            else:
+                updated = ", ".join(res["updated_symbols"]) or "none"
+                msg = (
+                    f"Updated: {updated} | Alerts triggered: {res['alerts_created']} "
+                    f"(Telegram sent: {res['alerts_sent_ok']})."
+                )
+                if res["skipped_symbols"]:
+                    msg += f" Skipped: {res['skipped_symbols']}."
+                if res["errors"]:
+                    msg += f" Errors: {res['errors']}."
+                st.session_state["flash_success"] = msg
+                st.rerun()
+
     try:
         portfolio = client.get_portfolio()
     except BackendAPIError as exc:
@@ -66,6 +144,8 @@ def render_portfolio_page(client: BackendClient) -> None:
     unrealized_vals: list[Decimal | None] = []
     realized_vals: list[Decimal] = []
     drift_flags: list[bool] = []
+    rule_statuses: list[str] = []
+    freshness_vals: list[str] = []
 
     for item in items:
         cur_price = item.get("current_price")
@@ -74,24 +154,33 @@ def render_portfolio_page(client: BackendClient) -> None:
         unr_pct = item.get("unrealized_pl_pct")
         real_pl = _to_decimal(item["realized_pl"])
         unr_dec = _to_decimal(unr_pl) if unr_pl is not None else None
+        stop_price = item.get("stop_loss_price")
+        dist_stop = item.get("distance_to_stop_pct")
+        rule_status = item["rule_status"]
+        freshness = item["price_freshness"]
 
         unrealized_vals.append(unr_dec)
         realized_vals.append(real_pl)
         drift_flags.append(bool(item["drift_flag"]))
+        rule_statuses.append(rule_status)
+        freshness_vals.append(freshness)
 
         rows.append(
             {
                 "Symbol": item["symbol"],
                 "Name": item["name"],
-                "Risk": item["risk_tier"].capitalize(),
                 "Qty": item["quantity_held"],
                 "Avg Price": format_inr(item["average_buy_price"]),
                 "Current Price": format_inr(cur_price) if cur_price is not None else "Not set",
+                "Freshness": freshness,
                 "Invested": format_inr(item["invested_amount"]),
                 "Current Value": format_inr(cur_val) if cur_val is not None else "Not set",
                 "Unrealized P/L (Rs)": format_inr(unr_pl) if unr_pl is not None else "-",
                 "Unrealized P/L (%)": f"{unr_pct}%" if unr_pct is not None else "-",
                 "Realized P/L": format_inr(real_pl),
+                "Stop-Loss": format_inr(stop_price) if stop_price is not None else "-",
+                "Dist to Stop": f"{dist_stop}%" if dist_stop is not None else "-",
+                "Rule Status": rule_status,
                 "Target %": f"{item['target_pct']}%",
                 "Actual %": f"{item['actual_pct']}%",
                 "Drift": f"{item['drift_pct']}%",
@@ -109,6 +198,8 @@ def render_portfolio_page(client: BackendClient) -> None:
             styles.loc[idx, "Unrealized P/L (Rs)"] = unr_style
             styles.loc[idx, "Unrealized P/L (%)"] = unr_style
             styles.loc[idx, "Realized P/L"] = real_style
+            styles.loc[idx, "Rule Status"] = _rule_status_style(rule_statuses[idx])
+            styles.loc[idx, "Freshness"] = _freshness_style(freshness_vals[idx])
             if drift_flags[idx]:
                 styles.loc[idx, "Drift Flag"] = "color: #b45309; font-weight: 700;"
         return styles
@@ -117,12 +208,41 @@ def render_portfolio_page(client: BackendClient) -> None:
     st.dataframe(styled, width="stretch", hide_index=True)
     st.caption(
         f"Portfolio Budget: {format_inr(portfolio['portfolio_budget'])} • "
-        f"Drift Threshold: ±{portfolio['drift_threshold']} percentage points"
+        f"Drift Threshold: ±{portfolio['drift_threshold']} pp • "
+        "Alert only: no automated orders are ever placed."
     )
+
+    st.divider()
+    st.subheader("Price History Chart")
+    selected_item = st.selectbox(
+        "Select Stock for Price Chart",
+        options=items,
+        format_func=lambda it: f"{it['symbol']} — {it['name']}",
+        key="portfolio_chart_stock",
+    )
+    try:
+        history = client.get_price_history(stock_id=selected_item["stock_id"])
+    except BackendAPIError as exc:
+        st.error(f"Could not load price history: {exc}")
+        return
+
+    if not history:
+        st.info(f"No price history recorded yet for {selected_item['symbol']}.")
+    else:
+        chart_df = pd.DataFrame(
+            [
+                {
+                    "Time (IST)": row["fetched_at_ist"],
+                    "Price (Rs)": float(_to_decimal(row["price"])),
+                }
+                for row in history
+            ]
+        )
+        st.line_chart(chart_df.set_index("Time (IST)")["Price (Rs)"])
 
 
 def render_manage_stocks_page(client: BackendClient) -> None:
-    """Render stock management, manual price updates, and portfolio budget settings."""
+    """Render stock management, Yahoo symbols, manual price updates, and settings."""
     try:
         stocks = client.get_stocks()
         settings = client.get_settings()
@@ -140,9 +260,9 @@ def render_manage_stocks_page(client: BackendClient) -> None:
             "(expected 100.00%)."
         )
 
-    st.subheader("Portfolio Settings")
+    st.subheader("Portfolio & Monitoring Settings")
     with st.form("portfolio_settings_form"):
-        c1, c2 = st.columns(2)
+        c1, c2, c3 = st.columns(3)
         with c1:
             budget_input = st.number_input(
                 "Portfolio Budget (Rs)",
@@ -160,6 +280,14 @@ def render_manage_stocks_page(client: BackendClient) -> None:
                 step=0.50,
                 format="%.2f",
             )
+        with c3:
+            interval_input = st.number_input(
+                "Monitor Interval (minutes)",
+                min_value=1,
+                max_value=1440,
+                value=int(settings["monitor_interval_minutes"]),
+                step=1,
+            )
         save_settings = st.form_submit_button("Save Settings", type="primary")
     if save_settings:
         try:
@@ -167,12 +295,13 @@ def render_manage_stocks_page(client: BackendClient) -> None:
                 {
                     "portfolio_budget": _dec_str(budget_input),
                     "drift_threshold": _dec_str(drift_input),
+                    "monitor_interval_minutes": int(interval_input),
                 }
             )
         except BackendAPIError as exc:
             st.error(str(exc))
         else:
-            st.session_state["flash_success"] = "Updated portfolio settings."
+            st.session_state["flash_success"] = "Updated portfolio and monitoring settings."
             st.rerun()
 
     st.divider()
@@ -181,7 +310,8 @@ def render_manage_stocks_page(client: BackendClient) -> None:
     with col_add:
         st.subheader("Add Stock")
         with st.form("add_stock_form"):
-            symbol = st.text_input("Symbol (e.g., TCS)")
+            symbol = st.text_input("Symbol (e.g., RELIANCE)")
+            yahoo_symbol = st.text_input("Yahoo Symbol (e.g., RELIANCE.NS)")
             name = st.text_input("Company Name")
             risk_tier = st.selectbox("Risk Tier", options=RISK_TIERS)
             target_pct = st.number_input(
@@ -203,6 +333,7 @@ def render_manage_stocks_page(client: BackendClient) -> None:
         if add_submitted:
             payload: dict[str, Any] = {
                 "symbol": symbol,
+                "yahoo_symbol": yahoo_symbol or None,
                 "name": name,
                 "risk_tier": risk_tier,
                 "target_pct": _dec_str(target_pct),
@@ -221,7 +352,7 @@ def render_manage_stocks_page(client: BackendClient) -> None:
                 st.rerun()
 
     with col_edit:
-        st.subheader("Edit Stock & Update Price")
+        st.subheader("Edit Stock & Manual Price")
         if not stocks:
             st.info("Add a stock first to edit details or update its price.")
         else:
@@ -263,6 +394,11 @@ def render_manage_stocks_page(client: BackendClient) -> None:
                 edit_symbol = st.text_input(
                     "Symbol", value=selected["symbol"], key=f"esym_{selected['id']}"
                 )
+                edit_yahoo = st.text_input(
+                    "Yahoo Symbol",
+                    value=selected.get("yahoo_symbol") or "",
+                    key=f"eysym_{selected['id']}",
+                )
                 edit_name = st.text_input(
                     "Name", value=selected["name"], key=f"ename_{selected['id']}"
                 )
@@ -292,6 +428,7 @@ def render_manage_stocks_page(client: BackendClient) -> None:
                         selected["id"],
                         {
                             "symbol": edit_symbol,
+                            "yahoo_symbol": edit_yahoo or None,
                             "name": edit_name,
                             "risk_tier": edit_tier,
                             "target_pct": _dec_str(edit_target),
@@ -314,13 +451,19 @@ def render_manage_stocks_page(client: BackendClient) -> None:
             [
                 {
                     "Symbol": s["symbol"],
+                    "Yahoo Symbol": s.get("yahoo_symbol") or "-",
                     "Name": s["name"],
                     "Risk Tier": s["risk_tier"].capitalize(),
                     "Target %": f"{s['target_pct']}%",
                     "Current Price": (
                         format_inr(s["current_price"]) if s["current_price"] is not None else "Not set"
                     ),
-                    "Price Updated": s["price_updated_at"] or "-",
+                    "Highest Since Buy": (
+                        format_inr(s["highest_price_since_buy"])
+                        if s.get("highest_price_since_buy") is not None
+                        else "-"
+                    ),
+                    "Price Updated (IST)": s.get("price_updated_at_ist") or "-",
                     "Active": "Yes" if s["is_active"] else "No",
                 }
                 for s in stocks
@@ -563,3 +706,226 @@ def render_affordability_page(client: BackendClient) -> None:
 
     styled = df.style.apply(_style_affordability, axis=None)
     st.dataframe(styled, width="stretch", hide_index=True)
+
+
+def render_rules_page(client: BackendClient) -> None:
+    """Render stop-loss, trailing stop, and profit-target rules per stock."""
+    render_monitoring_panel(client, key_prefix="rules")
+    st.info(
+        "Default stop-loss by risk tier: **Safe: 5%**, **Moderate: 8%**, **High: 15%**. "
+        "Alert only — no orders are ever placed."
+    )
+
+    try:
+        stocks = client.get_stocks()
+    except BackendAPIError as exc:
+        st.error(f"Failed to load stocks: {exc}")
+        return
+
+    if not stocks:
+        st.info("Add stocks in 'Manage Stocks' first to configure rules.")
+        return
+
+    selected = st.selectbox(
+        "Select Stock",
+        options=stocks,
+        format_func=lambda s: f"{s['symbol']} — {s['name']} ({s['risk_tier']})",
+        key="rules_select_stock",
+    )
+
+    try:
+        rule = client.get_stock_rule(selected["id"])
+    except BackendAPIError as exc:
+        st.error(f"Failed to load rule for {selected['symbol']}: {exc}")
+        return
+
+    with st.form(f"rule_form_{selected['id']}"):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            sl_pct = st.number_input(
+                "Stop-Loss %",
+                min_value=0.01,
+                max_value=99.00,
+                value=float(_to_decimal(rule["stop_loss_pct"])),
+                step=0.50,
+                format="%.2f",
+            )
+        with c2:
+            tr_val = float(_to_decimal(rule["trailing_pct"])) if rule.get("trailing_pct") else 0.00
+            tr_pct = st.number_input(
+                "Trailing Stop % (0 = disabled)",
+                min_value=0.00,
+                max_value=99.00,
+                value=tr_val,
+                step=0.50,
+                format="%.2f",
+            )
+        with c3:
+            pt_val = (
+                float(_to_decimal(rule["profit_target_pct"]))
+                if rule.get("profit_target_pct")
+                else 0.00
+            )
+            pt_pct = st.number_input(
+                "Profit Target % (0 = disabled)",
+                min_value=0.00,
+                max_value=1000.00,
+                value=pt_val,
+                step=1.00,
+                format="%.2f",
+            )
+
+        c4, c5 = st.columns(2)
+        with c4:
+            cooldown = st.number_input(
+                "Cooldown Hours",
+                min_value=0,
+                max_value=720,
+                value=int(rule["cooldown_hours"]),
+                step=1,
+            )
+        with c5:
+            is_active = st.checkbox("Rule Active", value=bool(rule["is_active"]))
+
+        save_rule = st.form_submit_button("Save Rule", type="primary")
+
+    if save_rule:
+        payload: dict[str, Any] = {
+            "stop_loss_pct": _dec_str(sl_pct),
+            "trailing_pct": _dec_str(tr_pct) if _to_decimal(tr_pct) > Decimal("0") else None,
+            "profit_target_pct": _dec_str(pt_pct) if _to_decimal(pt_pct) > Decimal("0") else None,
+            "cooldown_hours": int(cooldown),
+            "is_active": is_active,
+        }
+        try:
+            client.update_stock_rule(selected["id"], payload)
+        except BackendAPIError as exc:
+            st.error(str(exc))
+        else:
+            st.session_state["flash_success"] = f"Saved rule for {selected['symbol']}."
+            st.rerun()
+
+    col_info, col_reset = st.columns([3, 1])
+    col_info.caption(f"Last alerted (IST): {rule.get('last_alerted_at_ist') or 'Never'}")
+    if col_reset.button("Reset Alert Cooldown", key=f"reset_rule_{rule['id']}"):
+        try:
+            client.reset_rule(rule["id"])
+        except BackendAPIError as exc:
+            st.error(str(exc))
+        else:
+            st.session_state["flash_success"] = f"Cleared alert cooldown for {selected['symbol']}."
+            st.rerun()
+
+    st.divider()
+    st.subheader("All Stock Rules")
+    summary_rows = []
+    for s in stocks:
+        try:
+            r = client.get_stock_rule(s["id"])
+        except BackendAPIError:
+            continue
+        summary_rows.append(
+            {
+                "Symbol": r["stock_symbol"],
+                "Risk Tier": r["risk_tier"].capitalize(),
+                "Stop-Loss %": f"{r['stop_loss_pct']}%",
+                "Trailing %": f"{r['trailing_pct']}%" if r.get("trailing_pct") else "-",
+                "Profit Target %": (
+                    f"{r['profit_target_pct']}%" if r.get("profit_target_pct") else "-"
+                ),
+                "Cooldown (h)": r["cooldown_hours"],
+                "Active": "Yes" if r["is_active"] else "No",
+                "Last Alerted (IST)": r.get("last_alerted_at_ist") or "Never",
+            }
+        )
+    if summary_rows:
+        st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
+
+
+def render_alerts_page(client: BackendClient) -> None:
+    """Render alert history table with filters and a Send Test Alert button."""
+    col_head, col_btn = st.columns([3, 1])
+    col_head.subheader("Alerts Log")
+    if col_btn.button("Send Test Alert", type="primary", key="send_test_alert_btn"):
+        try:
+            res = client.send_test_alert()
+        except BackendAPIError as exc:
+            st.error(f"Test alert failed: {exc}")
+        else:
+            if res["sent_ok"]:
+                st.success(res["detail"])
+            else:
+                st.warning(res["detail"])
+
+    try:
+        stocks = client.get_stocks()
+    except BackendAPIError as exc:
+        st.error(f"Failed to load stocks: {exc}")
+        return
+
+    with st.expander("Filters", expanded=True):
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            stock_opts: list[dict[str, Any] | None] = [None, *stocks]
+            sel_stock = st.selectbox(
+                "Stock",
+                options=stock_opts,
+                format_func=lambda s: "All Stocks" if s is None else f"{s['symbol']} — {s['name']}",
+                key="alerts_filter_stock",
+            )
+        with f2:
+            sel_rule_type = st.selectbox(
+                "Rule Type",
+                options=["All", *RULE_TYPES],
+                key="alerts_filter_type",
+            )
+        with f3:
+            use_dates = st.checkbox("Filter by date range", value=False, key="alerts_use_dates")
+
+        start_d: datetime.date | None = None
+        end_d: datetime.date | None = None
+        if use_dates:
+            d1, d2 = st.columns(2)
+            today = datetime.date.today()
+            with d1:
+                start_d = st.date_input("Start Date", value=today.replace(day=1), key="alerts_start")
+            with d2:
+                end_d = st.date_input("End Date", value=today, key="alerts_end")
+
+    try:
+        alerts = client.list_alerts(
+            stock_id=sel_stock["id"] if sel_stock else None,
+            rule_type=None if sel_rule_type == "All" else sel_rule_type,
+            start_date=start_d,
+            end_date=end_d,
+        )
+    except BackendAPIError as exc:
+        st.error(f"Failed to load alerts: {exc}")
+        return
+
+    if not alerts:
+        st.info("No alerts logged for the selected filters.")
+        return
+
+    df = pd.DataFrame(
+        [
+            {
+                "Time (IST)": a["created_at_ist"],
+                "Stock": f"{a['stock_symbol']} ({a['stock_name']})",
+                "Rule Type": a["rule_type"],
+                "Trigger Price": (
+                    format_inr(a["trigger_price"]) if a.get("trigger_price") is not None else "-"
+                ),
+                "Reference Price": (
+                    format_inr(a["reference_price"])
+                    if a.get("reference_price") is not None
+                    else "-"
+                ),
+                "Change %": f"{a['change_pct']}%" if a.get("change_pct") is not None else "-",
+                "Sent OK": "Yes" if a["sent_ok"] else "No",
+                "Message": a["message"],
+            }
+            for a in alerts
+        ]
+    )
+    st.dataframe(df, width="stretch", hide_index=True)

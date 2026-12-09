@@ -71,6 +71,8 @@ INCOME_CATEGORIES = [
 DEFAULT_SETTINGS: dict[str, str] = {
     "portfolio_budget": "3000.00",
     "drift_threshold": "5.00",
+    "monitor_interval_minutes": "5",
+    "monitoring_paused": "false",
 }
 
 

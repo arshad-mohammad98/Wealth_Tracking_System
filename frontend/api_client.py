@@ -48,6 +48,7 @@ class BackendClient:
         *,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         url = f"{self.base_url}{path}"
         try:
@@ -56,7 +57,7 @@ class BackendClient:
                 url,
                 params=params,
                 json=json_body,
-                timeout=self.timeout,
+                timeout=timeout if timeout is not None else self.timeout,
             )
         except requests.RequestException as exc:
             raise BackendAPIError(f"Could not reach backend at {self.base_url}: {exc}") from exc
@@ -183,13 +184,64 @@ class BackendClient:
         return self._request("DELETE", f"/stock-trades/{trade_id}")
 
     def get_portfolio(self) -> dict[str, Any]:
-        """Fetch computed holdings, P/L, allocation drift, affordability, and totals."""
+        """Fetch computed holdings, P/L, allocation drift, affordability, and rule status."""
         return self._request("GET", "/portfolio")
 
     def get_settings(self) -> dict[str, Any]:
-        """Fetch portfolio budget and drift threshold settings."""
+        """Fetch portfolio and monitoring settings."""
         return self._request("GET", "/settings")
 
     def update_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Update portfolio budget and/or drift threshold."""
+        """Update portfolio or monitoring settings."""
         return self._request("PUT", "/settings", json_body=payload)
+
+    # ---- Phase 3: Rules, Live Prices, Alerts & Monitoring ----
+
+    def get_stock_rule(self, stock_id: int) -> dict[str, Any]:
+        """Fetch stop-loss rule for a stock."""
+        return self._request("GET", f"/stocks/{stock_id}/rule")
+
+    def update_stock_rule(self, stock_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        """Create or update a stock's stop-loss rule."""
+        return self._request("PUT", f"/stocks/{stock_id}/rule", json_body=payload)
+
+    def reset_rule(self, rule_id: int) -> dict[str, Any]:
+        """Clear last_alerted_at on a rule."""
+        return self._request("POST", f"/rules/{rule_id}/reset")
+
+    def refresh_prices(self) -> dict[str, Any]:
+        """Trigger manual price refresh and rule evaluation."""
+        return self._request("POST", "/prices/refresh", timeout=30.0)
+
+    def get_price_history(self, stock_id: int | None = None) -> list[dict[str, Any]]:
+        """Fetch price history points chronologically."""
+        params = {"stock_id": stock_id} if stock_id is not None else None
+        return self._request("GET", "/prices/history", params=params)
+
+    def list_alerts(
+        self,
+        *,
+        stock_id: int | None = None,
+        rule_type: str | None = None,
+        start_date: datetime.date | None = None,
+        end_date: datetime.date | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch filtered alerts log entries newest first."""
+        params: dict[str, Any] = {}
+        if stock_id is not None:
+            params["stock_id"] = stock_id
+        if rule_type is not None:
+            params["rule_type"] = rule_type
+        if start_date is not None:
+            params["start_date"] = start_date.isoformat()
+        if end_date is not None:
+            params["end_date"] = end_date.isoformat()
+        return self._request("GET", "/alerts", params=params)
+
+    def send_test_alert(self) -> dict[str, Any]:
+        """Send a test Telegram notification."""
+        return self._request("POST", "/alerts/test", timeout=15.0)
+
+    def get_monitoring_status(self) -> dict[str, Any]:
+        """Fetch monitoring scheduler status."""
+        return self._request("GET", "/monitoring/status")

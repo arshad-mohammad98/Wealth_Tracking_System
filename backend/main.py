@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint and API routes for Wealth_Tracking_System."""
+"""FastAPI application entrypoint, APScheduler lifecycle, and API routes."""
 
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
@@ -17,13 +17,23 @@ from backend.database import (
     get_db_from_factory,
     init_db,
 )
+from backend.scheduler import (
+    MonitoringScheduler,
+    get_monitoring_status,
+    run_monitoring_cycle,
+)
 from backend.schemas import (
     AccountRead,
+    AlertLogRead,
     CategoryKind,
     CategoryRead,
     DeleteResponse,
+    MonitoringStatusRead,
     PeriodReportRead,
     PortfolioRead,
+    PriceHistoryRead,
+    PriceRefreshResponse,
+    RuleType,
     SettingsRead,
     SettingsUpdate,
     StockCreate,
@@ -32,12 +42,16 @@ from backend.schemas import (
     StockTradeCreate,
     StockTradeRead,
     StockUpdate,
+    StopLossRuleRead,
+    StopLossRuleUpdate,
     SummaryRead,
+    TestAlertResponse,
     TradeSide,
     TransactionCreate,
     TransactionRead,
     TransactionType,
 )
+from backend.services.notify import send_test_alert
 
 
 def _parse_optional_date(raw_value: str | None, field_name: str) -> datetime.date | None:
@@ -55,11 +69,16 @@ def _parse_optional_date(raw_value: str | None, field_name: str) -> datetime.dat
         ) from exc
 
 
-def create_app(database_url: str | None = None) -> FastAPI:
+def create_app(
+    database_url: str | None = None,
+    *,
+    enable_scheduler: bool = True,
+) -> FastAPI:
     """Create and configure the FastAPI application."""
-    state: dict[str, Engine | sessionmaker[Session] | None] = {
+    state: dict[str, Engine | sessionmaker[Session] | MonitoringScheduler | None] = {
         "engine": None,
         "session_factory": None,
+        "scheduler": None,
     }
 
     def _ensure_db() -> tuple[Engine, sessionmaker[Session]]:
@@ -74,9 +93,21 @@ def create_app(database_url: str | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         engine, session_factory = _ensure_db()
         init_db(engine, session_factory)
+
+        scheduler: MonitoringScheduler | None = None
+        if enable_scheduler:
+            with session_factory() as db:
+                current_settings = portfolio_services.get_settings(db)
+            scheduler = MonitoringScheduler(session_factory)
+            scheduler.start(current_settings.monitor_interval_minutes)
+            state["scheduler"] = scheduler
+
         try:
             yield
         finally:
+            if scheduler is not None:
+                scheduler.stop()
+            state["scheduler"] = None
             engine.dispose()
             state["engine"] = None
             state["session_factory"] = None
@@ -206,7 +237,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         payload: StockCreate,
         db: Session = Depends(get_db),
     ) -> StockRead:
-        """Create a new tracked stock."""
+        """Create a new tracked stock with default stop-loss rule."""
         try:
             return portfolio_services.create_stock(db, payload)
         except services.ValidationError as exc:
@@ -293,12 +324,12 @@ def create_app(database_url: str | None = None) -> FastAPI:
 
     @application.get("/portfolio", response_model=PortfolioRead)
     def read_portfolio(db: Session = Depends(get_db)) -> PortfolioRead:
-        """Return portfolio holdings, P/L, allocation drift, affordability, and totals."""
+        """Return portfolio holdings, P/L, allocation drift, affordability, and rule status."""
         return portfolio_services.get_portfolio(db)
 
     @application.get("/settings", response_model=SettingsRead)
     def read_settings(db: Session = Depends(get_db)) -> SettingsRead:
-        """Return portfolio budget and drift threshold settings."""
+        """Return portfolio and monitoring settings."""
         return portfolio_services.get_settings(db)
 
     @application.put("/settings", response_model=SettingsRead)
@@ -306,8 +337,107 @@ def create_app(database_url: str | None = None) -> FastAPI:
         payload: SettingsUpdate,
         db: Session = Depends(get_db),
     ) -> SettingsRead:
-        """Update portfolio budget and/or drift threshold settings."""
-        return portfolio_services.update_settings(db, payload)
+        """Update portfolio and/or monitoring settings."""
+        updated = portfolio_services.update_settings(db, payload)
+        scheduler = state.get("scheduler")
+        if (
+            isinstance(scheduler, MonitoringScheduler)
+            and payload.monitor_interval_minutes is not None
+        ):
+            scheduler.reschedule(updated.monitor_interval_minutes)
+        return updated
+
+    # ---- Phase 3: Rules, Live Prices, Alerts & Monitoring ----
+
+    @application.get("/stocks/{stock_id}/rule", response_model=StopLossRuleRead)
+    def read_stock_rule(
+        stock_id: int,
+        db: Session = Depends(get_db),
+    ) -> StopLossRuleRead:
+        """Get a stock's stop-loss rule (creating risk-tier default if none exists)."""
+        try:
+            return portfolio_services.get_stock_rule(db, stock_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @application.put("/stocks/{stock_id}/rule", response_model=StopLossRuleRead)
+    def edit_stock_rule(
+        stock_id: int,
+        payload: StopLossRuleUpdate,
+        db: Session = Depends(get_db),
+    ) -> StopLossRuleRead:
+        """Create or update a stock's stop-loss/trailing/profit-target rule."""
+        try:
+            return portfolio_services.upsert_stock_rule(db, stock_id, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @application.post("/rules/{rule_id}/reset", response_model=StopLossRuleRead)
+    def reset_rule(
+        rule_id: int,
+        db: Session = Depends(get_db),
+    ) -> StopLossRuleRead:
+        """Clear last_alerted_at on a rule."""
+        try:
+            return portfolio_services.reset_rule_cooldown(db, rule_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @application.post("/prices/refresh", response_model=PriceRefreshResponse)
+    def refresh_prices_now() -> PriceRefreshResponse:
+        """Manually fetch live prices and evaluate stop-loss rules immediately."""
+        _, session_factory = _ensure_db()
+        result = run_monitoring_cycle(session_factory, force=True)
+        assert result is not None
+        return result
+
+    @application.get("/prices/history", response_model=list[PriceHistoryRead])
+    def read_price_history(
+        stock_id: int | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> list[PriceHistoryRead]:
+        """Return historical fetched prices ordered chronologically."""
+        try:
+            return portfolio_services.list_price_history(db, stock_id=stock_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @application.get("/alerts", response_model=list[AlertLogRead])
+    def read_alerts(
+        stock_id: int | None = Query(default=None),
+        rule_type: RuleType | None = Query(default=None),
+        start_date: str | None = Query(default=None),
+        end_date: str | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> list[AlertLogRead]:
+        """List alert log entries newest first with optional filters."""
+        parsed_start = _parse_optional_date(start_date, "start_date")
+        parsed_end = _parse_optional_date(end_date, "end_date")
+        try:
+            return portfolio_services.list_alerts(
+                db,
+                stock_id=stock_id,
+                rule_type=rule_type,
+                start_date=parsed_start,
+                end_date=parsed_end,
+            )
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.post("/alerts/test", response_model=TestAlertResponse)
+    def trigger_test_alert() -> TestAlertResponse:
+        """Send a test Telegram message."""
+        sent_ok, detail, msg = send_test_alert()
+        return TestAlertResponse(sent_ok=sent_ok, detail=detail, message=msg)
+
+    @application.get("/monitoring/status", response_model=MonitoringStatusRead)
+    def read_monitoring_status(db: Session = Depends(get_db)) -> MonitoringStatusRead:
+        """Return scheduler status, last/next run timestamps, and stale stocks."""
+        scheduler = state.get("scheduler")
+        return get_monitoring_status(
+            db,
+            scheduler=scheduler if isinstance(scheduler, MonitoringScheduler) else None,
+        )
 
     return application
 
