@@ -2,7 +2,7 @@
 
 ## Overview
 
-`Wealth_Tracking_System` is a personal wealth management system designed to organize cash and investment accounts into dedicated buckets, manage a target stock portfolio allocation, track cash flows, and generate actionable reports.
+`Wealth_Tracking_System` is a personal wealth management system built with FastAPI, SQLAlchemy, MySQL, and Streamlit to organize cash and investment accounts into dedicated buckets, manage a target stock portfolio allocation with manual prices and trade tracking, and monitor net worth without double counting.
 
 ---
 
@@ -13,17 +13,17 @@ Funds are separated into six distinct buckets by purpose:
 1. **Bank A** — Broker funding only
 2. **Bank B** — Daily expenses
 3. **Bank C** — Emergency fund
-4. **Broker account** — Investment and trading account
-5. **Cash Reserve** — Physical backup cash
-6. **Petty Cash** — Everyday cash
+4. **Broker Account** — Investment and trading account (`Broker cash` tracks uninvested funds separately from stock holdings)
+5. **Cash Reserve** — Physical backup cash at home
+6. **Petty Cash** — Everyday cash on hand
 
 ---
 
-## Portfolio
+## Portfolio Allocation Target
 
-Target initial allocation of **Rs 3,000** across four stocks by risk tier:
+Default portfolio budget of **Rs 3,000** (configurable via `settings`) split across risk tiers:
 
-| Holding | Risk Profile | Target Allocation | Target Amount |
+| Holding | Risk Profile | Target Allocation | Target Amount (Rs 3,000 base) |
 | :--- | :--- | :---: | :---: |
 | Stock 1 | Safe | 40% | Rs 1,200 |
 | Stock 2 | Moderate | 25% | Rs 750 |
@@ -33,21 +33,24 @@ Target initial allocation of **Rs 3,000** across four stocks by risk tier:
 
 ---
 
-## Planned Features
+## Implementation Phases
 
-- **Income & Expense Tracking:** Record inflows and outflows with transaction dates and bucket assignments.
-- **Transfers Between Buckets:** Move funds across bank, broker, and cash buckets while keeping balances consistent.
-- **Manual Cash Counts with Adjustment Entries:** Reconcile physical cash (*Cash Reserve* and *Petty Cash*) against recorded balances using explicit adjustment entries.
-- **Stop-Loss Rules:** Define and monitor downside thresholds on portfolio holdings.
-- **Rebalancing Suggestions:** Compare current holdings against target percentages (40% / 25% / 25% / 10%) and suggest buy/sell adjustments.
-- **Goals with Deadlines:** Track savings or investment targets alongside target completion dates.
-- **Recurring Transfers:** Automate or schedule periodic bucket-to-bucket transfer workflows.
-- **Reports:** Generate periodic summaries of bucket balances, cash flows, and portfolio performance.
+### Phase 1 — Money Tracker Core (Implemented)
+- MySQL (`InnoDB`, `utf8mb4`) persistence for `accounts`, `categories`, and `transactions` (with `direction` for cash-count adjustments)
+- Atomic balance validation and concurrent overspend protection (`SELECT ... FOR UPDATE`)
+- Income/expense/transfer/cash-count ledger, period income vs. expense reports, and transaction history with filters and safe delete
+- Streamlit Dashboard, Add Transaction, and History pages with Indian Rupee formatting (`Rs 1,23,456.00`)
 
----
+### Phase 2 — Portfolio Manager with Manual Entry (Implemented)
+- `stocks`, `stock_trades`, and `settings` tables in MySQL
+- Separate **Broker cash** vs. **Invested value** tracking and double-count-free net worth in `/summary`
+- Average-cost holding valuation, unrealized P/L (Rs and %), and realized P/L (accounting for buy/sell charges)
+- Allocation engine with editable portfolio budget, target allocation warnings, drift threshold detection, and share affordability (`NOT AFFORDABLE` detection)
+- Streamlit **Portfolio**, **Manage Stocks**, **Trades**, and **Affordability** pages
 
-## Current Milestone
-
-- Base project scaffold (`backend/`, `frontend/`, `docs/`, `tests/`)
-- FastAPI `/health` endpoint returning `{"status": "ok"}`
-- Streamlit page calling `/health` and displaying the result
+### Upcoming Phases (Not Yet Implemented)
+- **Live Prices:** Automated market price feeds
+- **Stop-Loss Rules:** Downside threshold monitoring on portfolio holdings
+- **Rebalancing Suggestions:** Buy/sell action recommendations based on drift
+- **Goals with Deadlines:** Target savings and investment goal tracking
+- **Recurring Transfers & Alerts:** Automated schedules (`apscheduler`) and Telegram notifications

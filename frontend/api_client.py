@@ -78,7 +78,7 @@ class BackendClient:
         return self._request("GET", "/accounts")
 
     def get_summary(self) -> dict[str, Any]:
-        """Fetch bucket balances and total net worth."""
+        """Fetch bucket balances, broker cash, holdings value, and total net worth."""
         return self._request("GET", "/summary")
 
     def get_categories(self, kind: str | None = None) -> list[dict[str, Any]]:
@@ -130,3 +130,66 @@ class BackendClient:
         if end_date is not None:
             params["end_date"] = end_date.isoformat()
         return self._request("GET", "/report/period", params=params)
+
+    # ---- Phase 2: Portfolio, Stocks, Trades & Settings ----
+
+    def get_stocks(self, *, active_only: bool = False) -> list[dict[str, Any]]:
+        """Fetch tracked stocks."""
+        params = {"active_only": "true"} if active_only else None
+        return self._request("GET", "/stocks", params=params)
+
+    def create_stock(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Register a new stock via POST /stocks."""
+        return self._request("POST", "/stocks", json_body=payload)
+
+    def update_stock(self, stock_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        """Update stock metadata via PUT /stocks/{id}."""
+        return self._request("PUT", f"/stocks/{stock_id}", json_body=payload)
+
+    def update_stock_price(self, stock_id: int, current_price: str) -> dict[str, Any]:
+        """Manually update stock current price via PUT /stocks/{id}/price."""
+        return self._request(
+            "PUT",
+            f"/stocks/{stock_id}/price",
+            json_body={"current_price": current_price},
+        )
+
+    def create_stock_trade(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Record a manual stock buy/sell via POST /stock-trades."""
+        return self._request("POST", "/stock-trades", json_body=payload)
+
+    def list_stock_trades(
+        self,
+        *,
+        stock_id: int | None = None,
+        side: str | None = None,
+        start_date: datetime.date | None = None,
+        end_date: datetime.date | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch filtered stock trades ordered newest first."""
+        params: dict[str, Any] = {}
+        if stock_id is not None:
+            params["stock_id"] = stock_id
+        if side is not None:
+            params["side"] = side
+        if start_date is not None:
+            params["start_date"] = start_date.isoformat()
+        if end_date is not None:
+            params["end_date"] = end_date.isoformat()
+        return self._request("GET", "/stock-trades", params=params)
+
+    def delete_stock_trade(self, trade_id: int) -> dict[str, Any]:
+        """Delete a stock trade by ID."""
+        return self._request("DELETE", f"/stock-trades/{trade_id}")
+
+    def get_portfolio(self) -> dict[str, Any]:
+        """Fetch computed holdings, P/L, allocation drift, affordability, and totals."""
+        return self._request("GET", "/portfolio")
+
+    def get_settings(self) -> dict[str, Any]:
+        """Fetch portfolio budget and drift threshold settings."""
+        return self._request("GET", "/settings")
+
+    def update_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Update portfolio budget and/or drift threshold."""
+        return self._request("PUT", "/settings", json_body=payload)

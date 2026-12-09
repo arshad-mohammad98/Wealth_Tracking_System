@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for the Wealth_Tracking_System money tracker core."""
+"""SQLAlchemy ORM models for the Wealth_Tracking_System money tracker and portfolio."""
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -83,3 +83,59 @@ class Transaction(Base):
     account: Mapped[Account] = relationship(foreign_keys=[account_id])
     to_account: Mapped[Account | None] = relationship(foreign_keys=[to_account_id])
     category: Mapped[Category | None] = relationship(foreign_keys=[category_id])
+
+
+class Stock(Base):
+    """Represents a tracked equity instrument and its target portfolio allocation."""
+
+    __tablename__ = "stocks"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    risk_tier: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    current_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    price_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class StockTrade(Base):
+    """Represents a manual buy or sell trade for a tracked stock."""
+
+    __tablename__ = "stock_trades"
+    __table_args__ = (
+        Index("ix_stock_trades_stock_id", "stock_id"),
+        Index("ix_stock_trades_trade_date", "trade_date"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stock_id: Mapped[int] = mapped_column(ForeignKey("stocks.id"), nullable=False)
+    side: Mapped[str] = mapped_column(String(10), nullable=False)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    charges: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utc_now_naive
+    )
+
+    stock: Mapped[Stock] = relationship(foreign_keys=[stock_id])
+
+
+class Setting(Base):
+    """Key/value application configuration (e.g., portfolio budget, drift threshold)."""
+
+    __tablename__ = "settings"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utc_now_naive, onupdate=_utc_now_naive
+    )

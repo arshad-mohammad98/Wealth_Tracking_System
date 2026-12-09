@@ -1,11 +1,11 @@
-"""Initial seed data for accounts and categories."""
+"""Initial seed data for accounts, categories, and default settings."""
 
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.models import Account, Category
+from backend.models import Account, Category, Setting
 
 SEED_ACCOUNTS: list[dict[str, object]] = [
     {
@@ -68,18 +68,32 @@ INCOME_CATEGORIES = [
     "Other Income",
 ]
 
+DEFAULT_SETTINGS: dict[str, str] = {
+    "portfolio_budget": "3000.00",
+    "drift_threshold": "5.00",
+}
+
 
 def seed_data(db: Session) -> None:
-    """Populate initial accounts and categories once when tables are empty."""
+    """Populate initial accounts, categories, and default settings if missing."""
+    changed = False
+
     has_accounts = db.execute(select(Account.id).limit(1)).first() is not None
     if not has_accounts:
         db.add_all(Account(**item) for item in SEED_ACCOUNTS)
+        changed = True
 
     has_categories = db.execute(select(Category.id).limit(1)).first() is not None
     if not has_categories:
         categories = [Category(name=name, kind="expense") for name in EXPENSE_CATEGORIES]
         categories.extend(Category(name=name, kind="income") for name in INCOME_CATEGORIES)
         db.add_all(categories)
+        changed = True
 
-    if not has_accounts or not has_categories:
+    for key, default_val in DEFAULT_SETTINGS.items():
+        if db.get(Setting, key) is None:
+            db.add(Setting(key=key, value=default_val))
+            changed = True
+
+    if changed:
         db.commit()

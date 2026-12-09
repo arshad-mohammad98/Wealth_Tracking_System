@@ -1,8 +1,12 @@
 # Wealth_Tracking_System
 
-A personal wealth tracking application built with a **Python FastAPI** backend (**SQLAlchemy** + **MySQL** via `pymysql`) and a **Streamlit** frontend.
+A personal wealth tracking and portfolio management application built with a **Python FastAPI** backend (**SQLAlchemy** + **MySQL** via `pymysql`) and a **Streamlit** frontend.
 
-> **Current Phase:** Phase 1 — Money Tracker Core (buckets, categories, income/expense/transfer/cash-count adjustment ledger, atomic balance validation, period reports, and history). See [docs/PLAN.md](docs/PLAN.md) for the full project roadmap.
+> **Current Phases Implemented:**
+> - **Phase 1:** Money tracker core (6 buckets, income/expense/transfer/cash-count ledger, atomic balance validation, period reports, history).
+> - **Phase 2:** Portfolio manager with manual entry (stocks, manual prices, buy/sell trade ledger, broker cash vs. invested value, average-cost holdings & P/L, allocation drift, and affordability engine).
+>
+> See [docs/PLAN.md](docs/PLAN.md) for the full project plan and upcoming phases.
 
 ## Project Structure
 
@@ -10,24 +14,27 @@ A personal wealth tracking application built with a **Python FastAPI** backend (
 Wealth_Tracking_System/
 ├── backend/
 │   ├── __init__.py
-│   ├── database.py  # SQLAlchemy MySQL engine (pool_pre_ping), sessions, startup init
-│   ├── main.py      # FastAPI app and API endpoints
-│   ├── models.py    # InnoDB/utf8mb4 ORM models: accounts, categories, transactions
-│   ├── schemas.py   # Pydantic request/response schemas (Decimal money types)
-│   ├── seed.py      # Initial accounts and categories seed data
-│   └── services.py  # Balance calculation, row-locked validation, and reporting
+│   ├── database.py           # SQLAlchemy MySQL engine (pool_pre_ping), sessions, startup init
+│   ├── main.py               # FastAPI app and Phase 1 + Phase 2 API endpoints
+│   ├── models.py             # InnoDB/utf8mb4 ORM models: accounts, categories, transactions, stocks, stock_trades, settings
+│   ├── portfolio_services.py # Broker cash, average-cost holdings, P/L, allocation, drift & affordability
+│   ├── schemas.py            # Pydantic request/response schemas (Decimal money types)
+│   ├── seed.py               # Initial accounts, categories, and default settings
+│   └── services.py           # Bucket balance calculation, row-locked validation, and reporting
 ├── frontend/
 │   ├── __init__.py
-│   ├── api_client.py # FastAPI HTTP client wrapper
-│   ├── app.py        # Streamlit UI (Dashboard, Add Transaction, History)
-│   └── formatting.py # Indian Rupee formatting (Rs 1,23,456.00)
+│   ├── api_client.py         # FastAPI HTTP client wrapper
+│   ├── app.py                # Streamlit app shell and Phase 1 pages (Dashboard, Add Transaction, History)
+│   ├── formatting.py         # Indian Rupee formatting (Rs 1,23,456.00)
+│   └── portfolio_pages.py    # Phase 2 Streamlit pages (Portfolio, Manage Stocks, Trades, Affordability)
 ├── docs/
 │   └── PLAN.md
 ├── tests/
 │   ├── conftest.py
 │   ├── test_frontend_helpers.py
 │   ├── test_health.py
-│   └── test_money_tracker.py
+│   ├── test_money_tracker.py
+│   └── test_portfolio.py
 ├── .env.example
 ├── .gitignore
 ├── requirements.txt
@@ -50,7 +57,7 @@ Wealth_Tracking_System/
      COLLATE utf8mb4_unicode_ci;
    ```
 
-   Optionally create a dedicated MySQL user with privileges on both databases (or use your existing local MySQL user):
+   Optionally create a dedicated MySQL user with privileges on both databases:
 
    ```sql
    CREATE USER 'wealth_user'@'localhost' IDENTIFIED BY 'YOUR_STRONG_PASSWORD';
@@ -106,18 +113,13 @@ From the project root:
 uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-On startup, SQLAlchemy creates the `InnoDB` (`utf8mb4`) tables if missing and seeds the 6 default buckets (`Bank A`, `Bank B`, `Bank C`, `Broker Account`, `Cash Reserve`, `Petty Cash`) and default categories when empty.
+On startup, SQLAlchemy creates any missing `InnoDB` (`utf8mb4`) tables and seeds default accounts, categories, and settings (`portfolio_budget = 3000.00`, `drift_threshold = 5.00`).
 
-Useful endpoints:
-- `GET /health` — verifies DB connection (`{"status": "ok", "database": "connected"}`)
-- `GET /accounts` — active buckets with current balances
-- `GET /summary` — all bucket balances and total net worth
-- `GET /categories` — income and expense categories
-- `POST /transactions` — record income, expense, transfer, or adjustment
-- `GET /transactions` — list transactions (newest first) with filters (`start_date`, `end_date`, `account_id`, `type`, `category_id`)
-- `DELETE /transactions/{id}` — delete a transaction (rejected if any balance would become negative)
-- `GET /report/period?start_date=&end_date=` — income, expense, net, and expense breakdown per category
-- Interactive API docs: <http://127.0.0.1:8000/docs>
+API endpoints:
+- **Health & Buckets:** `GET /health`, `GET /accounts`, `GET /summary`, `GET /categories`
+- **Money Tracker:** `POST /transactions`, `GET /transactions`, `DELETE /transactions/{id}`, `GET /report/period`
+- **Portfolio & Stocks:** `GET/POST /stocks`, `PUT /stocks/{id}`, `PUT /stocks/{id}/price`, `POST /stock-trades`, `GET /stock-trades`, `DELETE /stock-trades/{id}`, `GET /portfolio`, `GET/PUT /settings`
+- **Interactive API docs:** <http://127.0.0.1:8000/docs>
 
 ### 2. Start the Streamlit Frontend
 
@@ -127,7 +129,14 @@ In a separate terminal (with the virtual environment activated), run from the pr
 streamlit run frontend/app.py
 ```
 
-By default, the frontend connects to `http://127.0.0.1:8000` (configurable via `BACKEND_URL` or the sidebar input).
+Pages available in the sidebar navigation:
+- **Dashboard** — bucket balances, broker cash vs. stock holdings value, total net worth, and income vs. expense by date range
+- **Add Transaction** — Income, Expense, Transfer, and Cash Count adjustment forms
+- **History** — filtered ledger table with delete actions
+- **Portfolio** — holdings, average buy price, current price, P/L (Rs and %), target vs. actual allocation, and drift flags
+- **Manage Stocks** — add/edit stocks, target % sum warnings, manual price updates, and portfolio budget / drift threshold settings
+- **Trades** — Buy/Sell trade forms and trade history with delete
+- **Affordability** — target amount per stock, shares possible, cost, leftover cash, and `NOT AFFORDABLE` indicators
 
 ## Running Tests
 

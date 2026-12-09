@@ -6,7 +6,7 @@ from decimal import Decimal
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload
 
-from backend.models import Account, Category, Transaction
+from backend.models import Account, Category, StockTrade, Transaction
 from backend.schemas import (
     TWO_PLACES,
     AccountRead,
@@ -55,8 +55,30 @@ def _signed_effect_for_account(
     return delta
 
 
+def compute_trade_cash_delta(db: Session, *, lock_rows: bool = False) -> Decimal:
+    """Compute net cash impact on Broker Account from all stock trades."""
+    stmt = select(
+        StockTrade.side,
+        StockTrade.quantity,
+        StockTrade.price,
+        StockTrade.charges,
+    )
+    if lock_rows:
+        stmt = stmt.with_for_update()
+
+    delta = Decimal("0.00")
+    for side, quantity, price, charges in db.execute(stmt).all():
+        gross = Decimal(quantity) * _q(price)
+        fee = _q(charges)
+        if side == "buy":
+            delta -= gross + fee
+        elif side == "sell":
+            delta += gross - fee
+    return _q(delta)
+
+
 def compute_account_balances(db: Session) -> dict[int, Decimal]:
-    """Compute current balance for every account from opening balance and ledger entries."""
+    """Compute current cash balance for every account (broker includes stock trade cash)."""
     accounts = db.execute(select(Account)).scalars().all()
     balances: dict[int, Decimal] = {acc.id: _q(acc.opening_balance) for acc in accounts}
 
@@ -86,16 +108,21 @@ def compute_account_balances(db: Session) -> dict[int, Decimal]:
             elif direction == "minus":
                 balances[account_id] -= amt
 
+    trade_delta = compute_trade_cash_delta(db, lock_rows=False)
+    for acc in accounts:
+        if acc.type == "broker":
+            balances[acc.id] += trade_delta
+
     return {acc_id: _q(bal) for acc_id, bal in balances.items()}
 
 
-def _compute_single_account_balance(
+def compute_single_account_balance(
     db: Session,
     account: Account,
     *,
     lock_rows: bool = False,
 ) -> Decimal:
-    """Compute one account's current balance, optionally using a locking read."""
+    """Compute one account's current balance, optionally using locking reads."""
     stmt = select(
         Transaction.account_id,
         Transaction.to_account_id,
@@ -118,6 +145,10 @@ def _compute_single_account_balance(
             direction,
             amount,
         )
+
+    if account.type == "broker":
+        balance += compute_trade_cash_delta(db, lock_rows=lock_rows)
+
     return _q(balance)
 
 
@@ -160,10 +191,27 @@ def get_accounts_with_balances(db: Session) -> list[AccountRead]:
 
 
 def get_summary(db: Session) -> SummaryRead:
-    """Return all bucket balances and total net worth."""
+    """Return bucket balances, broker cash, holdings valuation, and net worth without double counting."""
+    from backend.portfolio_services import compute_holdings_valuation
+
     accounts = get_accounts_with_balances(db)
-    total = sum((acc.current_balance for acc in accounts), Decimal("0.00"))
-    return SummaryRead(accounts=accounts, total_net_worth=_q(total))
+    broker_cash = sum(
+        (acc.current_balance for acc in accounts if acc.type == "broker"),
+        Decimal("0.00"),
+    )
+    non_broker_cash = sum(
+        (acc.current_balance for acc in accounts if acc.type != "broker"),
+        Decimal("0.00"),
+    )
+    holdings_value = compute_holdings_valuation(db)
+    total_net_worth = _q(non_broker_cash + broker_cash + holdings_value)
+
+    return SummaryRead(
+        accounts=accounts,
+        broker_cash=_q(broker_cash),
+        holdings_value=_q(holdings_value),
+        total_net_worth=total_net_worth,
+    )
 
 
 def list_categories(db: Session, kind: str | None = None) -> list[Category]:
@@ -222,8 +270,6 @@ def create_transaction(db: Session, payload: TransactionCreate) -> TransactionRe
         if payload.direction is not None:
             raise ValidationError("Direction is only allowed for adjustment transactions.")
 
-    # Lock involved account row(s) first inside the single DB transaction so
-    # concurrent requests cannot read a stale balance and overspend.
     lock_ids = [payload.account_id]
     if payload.to_account_id is not None:
         lock_ids.append(payload.to_account_id)
@@ -253,8 +299,11 @@ def create_transaction(db: Session, payload: TransactionCreate) -> TransactionRe
         if payload.type == "expense" and (account.type == "broker" or account.name == "Broker Account"):
             raise ValidationError("Expenses cannot be recorded on the Broker Account.")
 
-        if payload.type in {"expense", "transfer"} and account.type in {"bank", "cash"}:
-            current_balance = _compute_single_account_balance(db, account, lock_rows=True)
+        if (
+            (payload.type in {"expense", "transfer"} and account.type in {"bank", "cash"})
+            or (payload.type == "transfer" and account.type == "broker")
+        ):
+            current_balance = compute_single_account_balance(db, account, lock_rows=True)
             if current_balance - amount < Decimal("0.00"):
                 raise ValidationError(
                     f"Insufficient balance in '{account.name}': "
@@ -331,21 +380,29 @@ def list_transactions(
 def delete_transaction(db: Session, transaction_id: int) -> None:
     """Atomically delete a transaction if doing so keeps all affected balances non-negative."""
     try:
+        tx_meta = db.execute(
+            select(Transaction.id, Transaction.account_id, Transaction.to_account_id).where(
+                Transaction.id == transaction_id
+            )
+        ).first()
+        if tx_meta is None:
+            raise NotFoundError("Transaction not found.")
+
+        affected_ids = [tx_meta.account_id]
+        if tx_meta.to_account_id is not None:
+            affected_ids.append(tx_meta.to_account_id)
+
+        # Lock accounts first, then the target transaction, to match create_transaction lock order.
+        locked_accounts = _lock_accounts(db, affected_ids)
         tx = db.execute(
             select(Transaction).where(Transaction.id == transaction_id).with_for_update()
         ).scalar_one_or_none()
         if tx is None:
             raise NotFoundError("Transaction not found.")
 
-        affected_ids = [tx.account_id]
-        if tx.to_account_id is not None:
-            affected_ids.append(tx.to_account_id)
-
-        locked_accounts = _lock_accounts(db, affected_ids)
-
         for acc_id in sorted(set(affected_ids)):
             account = locked_accounts[acc_id]
-            current_balance = _compute_single_account_balance(db, account, lock_rows=True)
+            current_balance = compute_single_account_balance(db, account, lock_rows=True)
             tx_effect = _signed_effect_for_account(
                 acc_id,
                 tx.account_id,

@@ -23,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from backend.database import Base, create_db_engine, create_session_factory  # noqa: E402
 from backend.main import create_app  # noqa: E402
-from backend.models import Account, Category, Transaction  # noqa: E402
+from backend.models import Account, Category, Setting, Stock, StockTrade, Transaction  # noqa: E402
 from backend.seed import seed_data  # noqa: E402
 
 
@@ -249,6 +249,10 @@ class ASGITestClient:
         """Execute an HTTP POST request."""
         return self.request("POST", path, json=json)
 
+    def put(self, path: str, *, json: dict[str, Any] | None = None) -> ASGITestResponse:
+        """Execute an HTTP PUT request."""
+        return self.request("PUT", path, json=json)
+
     def delete(self, path: str) -> ASGITestResponse:
         """Execute an HTTP DELETE request."""
         return self.request("DELETE", path)
@@ -277,21 +281,25 @@ def session_factory(db_engine: Engine) -> sessionmaker[Session]:
     return create_session_factory(db_engine)
 
 
+def _truncate_all_rows(db: Session) -> None:
+    db.execute(delete(StockTrade))
+    db.execute(delete(Stock))
+    db.execute(delete(Setting))
+    db.execute(delete(Transaction))
+    db.execute(delete(Category))
+    db.execute(delete(Account))
+    db.commit()
+
+
 @pytest.fixture(autouse=True)
 def clean_tables_between_tests(session_factory: sessionmaker[Session]) -> Generator[None, None, None]:
     """Clean all rows and re-seed fresh data before every test."""
     with session_factory() as db:
-        db.execute(delete(Transaction))
-        db.execute(delete(Category))
-        db.execute(delete(Account))
-        db.commit()
+        _truncate_all_rows(db)
         seed_data(db)
     yield
     with session_factory() as db:
-        db.execute(delete(Transaction))
-        db.execute(delete(Category))
-        db.execute(delete(Account))
-        db.commit()
+        _truncate_all_rows(db)
 
 
 @pytest.fixture()

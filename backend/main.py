@@ -9,7 +9,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend import services
+from backend import portfolio_services, services
 from backend.database import (
     create_db_engine,
     create_session_factory,
@@ -23,7 +23,17 @@ from backend.schemas import (
     CategoryRead,
     DeleteResponse,
     PeriodReportRead,
+    PortfolioRead,
+    SettingsRead,
+    SettingsUpdate,
+    StockCreate,
+    StockPriceUpdate,
+    StockRead,
+    StockTradeCreate,
+    StockTradeRead,
+    StockUpdate,
     SummaryRead,
+    TradeSide,
     TransactionCreate,
     TransactionRead,
     TransactionType,
@@ -96,7 +106,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
 
     @application.get("/summary", response_model=SummaryRead)
     def read_summary(db: Session = Depends(get_db)) -> SummaryRead:
-        """Return all account balances and total net worth."""
+        """Return bucket balances, broker cash, holdings valuation, and net worth."""
         return services.get_summary(db)
 
     @application.get("/categories", response_model=list[CategoryRead])
@@ -176,6 +186,128 @@ def create_app(database_url: str | None = None) -> FastAPI:
             return services.get_period_report(db, start_date=parsed_start, end_date=parsed_end)
         except services.ValidationError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    # ---- Phase 2: Portfolio & Stock Endpoints ----
+
+    @application.get("/stocks", response_model=list[StockRead])
+    def read_stocks(
+        active_only: bool = Query(default=False),
+        db: Session = Depends(get_db),
+    ) -> list[StockRead]:
+        """Return tracked stocks."""
+        return portfolio_services.list_stocks(db, active_only=active_only)
+
+    @application.post(
+        "/stocks",
+        response_model=StockRead,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def add_stock(
+        payload: StockCreate,
+        db: Session = Depends(get_db),
+    ) -> StockRead:
+        """Create a new tracked stock."""
+        try:
+            return portfolio_services.create_stock(db, payload)
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.put("/stocks/{stock_id}", response_model=StockRead)
+    def edit_stock(
+        stock_id: int,
+        payload: StockUpdate,
+        db: Session = Depends(get_db),
+    ) -> StockRead:
+        """Update stock metadata and target allocation."""
+        try:
+            return portfolio_services.update_stock(db, stock_id, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.put("/stocks/{stock_id}/price", response_model=StockRead)
+    def edit_stock_price(
+        stock_id: int,
+        payload: StockPriceUpdate,
+        db: Session = Depends(get_db),
+    ) -> StockRead:
+        """Manually update a stock's current price."""
+        try:
+            return portfolio_services.update_stock_price(db, stock_id, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @application.post(
+        "/stock-trades",
+        response_model=StockTradeRead,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def add_stock_trade(
+        payload: StockTradeCreate,
+        db: Session = Depends(get_db),
+    ) -> StockTradeRead:
+        """Record a manual stock buy or sell trade."""
+        try:
+            return portfolio_services.create_stock_trade(db, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.get("/stock-trades", response_model=list[StockTradeRead])
+    def read_stock_trades(
+        stock_id: int | None = Query(default=None),
+        side: TradeSide | None = Query(default=None),
+        start_date: str | None = Query(default=None),
+        end_date: str | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> list[StockTradeRead]:
+        """List stock trades matching optional filters, newest first."""
+        parsed_start = _parse_optional_date(start_date, "start_date")
+        parsed_end = _parse_optional_date(end_date, "end_date")
+        try:
+            return portfolio_services.list_stock_trades(
+                db,
+                stock_id=stock_id,
+                side=side,
+                start_date=parsed_start,
+                end_date=parsed_end,
+            )
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.delete("/stock-trades/{trade_id}", response_model=DeleteResponse)
+    def remove_stock_trade(
+        trade_id: int,
+        db: Session = Depends(get_db),
+    ) -> DeleteResponse:
+        """Delete a stock trade if held quantity and broker cash remain non-negative."""
+        try:
+            portfolio_services.delete_stock_trade(db, trade_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return DeleteResponse(deleted=True, id=trade_id)
+
+    @application.get("/portfolio", response_model=PortfolioRead)
+    def read_portfolio(db: Session = Depends(get_db)) -> PortfolioRead:
+        """Return portfolio holdings, P/L, allocation drift, affordability, and totals."""
+        return portfolio_services.get_portfolio(db)
+
+    @application.get("/settings", response_model=SettingsRead)
+    def read_settings(db: Session = Depends(get_db)) -> SettingsRead:
+        """Return portfolio budget and drift threshold settings."""
+        return portfolio_services.get_settings(db)
+
+    @application.put("/settings", response_model=SettingsRead)
+    def edit_settings(
+        payload: SettingsUpdate,
+        db: Session = Depends(get_db),
+    ) -> SettingsRead:
+        """Update portfolio budget and/or drift threshold settings."""
+        return portfolio_services.update_settings(db, payload)
 
     return application
 

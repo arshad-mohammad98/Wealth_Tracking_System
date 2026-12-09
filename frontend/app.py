@@ -3,8 +3,8 @@
 import datetime
 from decimal import Decimal
 import os
-import sys
 from pathlib import Path
+import sys
 from typing import Any
 
 import pandas as pd
@@ -17,9 +17,24 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from frontend.api_client import BackendAPIError, BackendClient  # noqa: E402
 from frontend.formatting import format_inr  # noqa: E402
+from frontend.portfolio_pages import (  # noqa: E402
+    render_affordability_page,
+    render_manage_stocks_page,
+    render_portfolio_page,
+    render_trades_page,
+)
 
 DEFAULT_BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000")
 DATE_PRESETS = ["This week", "This month", "Last 30 days", "Custom"]
+PAGES = [
+    "Dashboard",
+    "Add Transaction",
+    "History",
+    "Portfolio",
+    "Manage Stocks",
+    "Trades",
+    "Affordability",
+]
 
 
 def fetch_health(backend_url: str, timeout: float = 5.0) -> dict[str, Any]:
@@ -64,8 +79,10 @@ def _show_flash_messages() -> None:
         st.error(err)
 
 
-def _render_sidebar(default_url: str) -> tuple[BackendClient, bool]:
+def _render_sidebar(default_url: str) -> tuple[str, BackendClient, bool]:
     with st.sidebar:
+        page = st.radio("Navigation", PAGES, key="nav_page")
+        st.divider()
         st.header("Connection")
         backend_url = st.text_input("Backend URL", value=default_url).strip()
         client = BackendClient(backend_url or default_url)
@@ -75,20 +92,20 @@ def _render_sidebar(default_url: str) -> tuple[BackendClient, bool]:
 
         if not backend_url:
             st.warning("Enter a valid backend URL.")
-            return client, False
+            return page, client, False
 
         try:
             health_payload = client.get_health()
         except BackendAPIError as exc:
             st.error(f"Backend offline: {exc}")
-            return client, False
+            return page, client, False
 
         if health_payload.get("status") == "ok" and health_payload.get("database") == "connected":
             st.success("Backend healthy • Database connected")
-            return client, True
+            return page, client, True
 
         st.warning(f"Unexpected health status: {health_payload}")
-        return client, True
+        return page, client, True
 
 
 def _render_dashboard(client: BackendClient) -> None:
@@ -98,7 +115,10 @@ def _render_dashboard(client: BackendClient) -> None:
         st.error(f"Failed to load summary: {exc}")
         return
 
-    st.metric("Total Net Worth", format_inr(summary["total_net_worth"]))
+    top1, top2, top3 = st.columns(3)
+    top1.metric("Total Net Worth", format_inr(summary["total_net_worth"]))
+    top2.metric("Broker Cash", format_inr(summary["broker_cash"]))
+    top3.metric("Stock Holdings Value", format_inr(summary["holdings_value"]))
 
     st.subheader("Buckets")
     accounts: list[dict[str, Any]] = summary.get("accounts", [])
@@ -466,22 +486,29 @@ def main() -> None:
         layout="wide",
     )
     st.title("Wealth_Tracking_System")
-    st.caption("Phase 1 — Money Tracker Core")
+    st.caption("Money Tracker & Portfolio Manager")
 
     _show_flash_messages()
-    client, is_online = _render_sidebar(DEFAULT_BACKEND_URL)
+    page, client, is_online = _render_sidebar(DEFAULT_BACKEND_URL)
 
     if not is_online:
-        st.info("Start the FastAPI backend to load accounts, balances, and transactions.")
+        st.info("Start the FastAPI backend to load accounts, balances, and portfolio data.")
         return
 
-    tab_dashboard, tab_add, tab_history = st.tabs(["Dashboard", "Add Transaction", "History"])
-    with tab_dashboard:
+    if page == "Dashboard":
         _render_dashboard(client)
-    with tab_add:
+    elif page == "Add Transaction":
         _render_add_transaction(client)
-    with tab_history:
+    elif page == "History":
         _render_history(client)
+    elif page == "Portfolio":
+        render_portfolio_page(client)
+    elif page == "Manage Stocks":
+        render_manage_stocks_page(client)
+    elif page == "Trades":
+        render_trades_page(client)
+    elif page == "Affordability":
+        render_affordability_page(client)
 
 
 if __name__ == "__main__":
