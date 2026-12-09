@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+sqlalchemy
+streamlit
+pandas
+python-dotenv
+apscheduler
+pytest
+requests
