@@ -58,10 +58,16 @@ Default portfolio budget of **Rs 3,000** (configurable via `settings`) split acr
 - Auto-completion (`completed_at` recorded once) and missed-deadline handling with recovery suggestions (new suggested deadline and higher monthly savings amount)
 - Daily `09:00 Asia/Kolkata` APScheduler job with once-per-type Telegram reminders (`d30`, `d7`, `d0`, `missed`), independent `goal_reminders_enabled` setting, and manual `POST /jobs/daily/run` trigger
 
+### Phase 4A (Part 2) — Recurring Transfer Reminders (Implemented)
+- `recurring_transfers` and `recurring_occurrences` tables in MySQL (`Numeric(12,2)` amounts, `monthly` day 1–28 / `weekly` weekday 0–6, unique `(recurring_id, due_date)`)
+- **Manual Confirmation Only:** Never moves real money; the daily `09:00 Asia/Kolkata` job idempotently generates pending occurrences for the next 35 days and sends Telegram reminders on each due date and once more 2 days later if still pending (`recurring_reminders_enabled` setting)
+- **Mark done** (with optional amount/date override) records a normal transfer transaction through the atomic ledger service (`note: "Recurring: <name>"`) and leaves failed validations `pending`; **Skip** records no transaction; editing or deleting a schedule affects only pending future/today occurrences while preserving `done` history
+- `GET /dashboard/upcoming` aggregates the next 30 days of pending transfers and active goal deadlines chronologically
+
 ### Frontend — React + Vite SPA (Implemented)
 - Replaced Streamlit with a responsive React + Vite (`react-router-dom`, `recharts`) web app featuring collapsible sidebar navigation, dark/light mode, `/health` offline detection banner, and exact `BigInt`/`Intl.NumberFormat("en-IN")` Indian Rupee formatting
-- Pages: **Dashboard** (including Goals Summary), **Add Transaction**, **History**, **Goals**, **Portfolio**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
+- Pages: **Dashboard** (Goals Summary + 30-day Upcoming panel), **Add Transaction**, **History**, **Goals**, **Recurring**, **Portfolio**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
 
 ### Upcoming Phases (Not Yet Implemented)
-- **Recurring Transfers & Reports:** Scheduled bucket-to-bucket transfer automation and expanded summary reports
 - **Rebalancing Suggestions:** Buy/sell action suggestions based on target vs. actual drift
+- **Expanded Reports:** Additional multi-month & goal/portfolio analytics reports

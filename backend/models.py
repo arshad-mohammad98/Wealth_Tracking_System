@@ -237,6 +237,61 @@ class GoalReminderSent(Base):
     goal: Mapped[Goal] = relationship(foreign_keys=[goal_id])
 
 
+class RecurringTransfer(Base):
+    """Represents a recurring bucket-to-bucket transfer reminder schedule."""
+
+    __tablename__ = "recurring_transfers"
+    __table_args__ = (
+        Index("ix_recurring_transfers_active_dates", "is_active", "start_date", "end_date"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    from_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), nullable=False)
+    to_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    frequency: Mapped[str] = mapped_column(String(16), nullable=False)
+    day_of_month: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weekday: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now_naive
+    )
+
+    from_account: Mapped[Account] = relationship(foreign_keys=[from_account_id])
+    to_account: Mapped[Account] = relationship(foreign_keys=[to_account_id])
+
+
+class RecurringOccurrence(Base):
+    """Represents one scheduled due date generated from a recurring transfer reminder."""
+
+    __tablename__ = "recurring_occurrences"
+    __table_args__ = (
+        UniqueConstraint("recurring_id", "due_date", name="uq_recurring_occurrence_date"),
+        Index("ix_recurring_occurrences_status_due", "status", "due_date"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recurring_id: Mapped[int] = mapped_column(
+        ForeignKey("recurring_transfers.id", ondelete="CASCADE"), nullable=False
+    )
+    due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    transaction_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    recurring: Mapped[RecurringTransfer] = relationship(foreign_keys=[recurring_id])
+    transaction: Mapped["Transaction | None"] = relationship(foreign_keys=[transaction_id])
+
+
 class Setting(Base):
     """Key/value application configuration."""
 

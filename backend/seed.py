@@ -74,6 +74,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "monitor_interval_minutes": "5",
     "monitoring_paused": "false",
     "goal_reminders_enabled": "true",
+    "recurring_reminders_enabled": "true",
 }
 
 

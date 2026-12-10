@@ -271,6 +271,7 @@ def get_settings(db: Session) -> SettingsRead:
     interval_row = db.get(Setting, "monitor_interval_minutes")
     paused_row = db.get(Setting, "monitoring_paused")
     goal_reminders_row = db.get(Setting, "goal_reminders_enabled")
+    recurring_reminders_row = db.get(Setting, "recurring_reminders_enabled")
 
     budget_val = Decimal(budget_row.value if budget_row else DEFAULT_SETTINGS["portfolio_budget"])
     drift_val = Decimal(drift_row.value if drift_row else DEFAULT_SETTINGS["drift_threshold"])
@@ -285,6 +286,11 @@ def get_settings(db: Session) -> SettingsRead:
         if goal_reminders_row
         else DEFAULT_SETTINGS["goal_reminders_enabled"]
     ).lower() == "true"
+    recurring_reminders_val = (
+        recurring_reminders_row.value
+        if recurring_reminders_row
+        else DEFAULT_SETTINGS["recurring_reminders_enabled"]
+    ).lower() == "true"
 
     return SettingsRead(
         portfolio_budget=_q(budget_val),
@@ -292,6 +298,7 @@ def get_settings(db: Session) -> SettingsRead:
         monitor_interval_minutes=interval_val,
         monitoring_paused=paused_val,
         goal_reminders_enabled=goal_reminders_val,
+        recurring_reminders_enabled=recurring_reminders_val,
     )
 
 
@@ -309,6 +316,10 @@ def update_settings(db: Session, payload: SettingsUpdate) -> SettingsRead:
     if payload.goal_reminders_enabled is not None:
         updates["goal_reminders_enabled"] = (
             "true" if payload.goal_reminders_enabled else "false"
+        )
+    if payload.recurring_reminders_enabled is not None:
+        updates["recurring_reminders_enabled"] = (
+            "true" if payload.recurring_reminders_enabled else "false"
         )
 
     for key, val in updates.items():

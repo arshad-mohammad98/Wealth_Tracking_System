@@ -621,16 +621,19 @@ export default function GoalsPage() {
         </div>
       )}
 
-      {pendingDelete ? (
-        <ConfirmDialog
-          title="Delete Goal"
-          message={`Delete goal "${pendingDelete.name}" on ${pendingDelete.account_name}? This will also remove its reminder history.`}
-          confirmLabel={actionGoalId === pendingDelete.id ? "Deleting..." : "Delete"}
-          busy={actionGoalId === pendingDelete.id}
-          onConfirm={confirmDeleteGoal}
-          onCancel={() => setPendingDelete(null)}
-        />
-      ) : null}
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title="Delete Goal"
+        message={
+          pendingDelete
+            ? `Delete goal "${pendingDelete.name}" on ${pendingDelete.account_name}? This will also remove its reminder history.`
+            : ""
+        }
+        confirmLabel={pendingDelete && actionGoalId === pendingDelete.id ? "Deleting..." : "Delete"}
+        busy={Boolean(pendingDelete && actionGoalId === pendingDelete.id)}
+        onConfirm={confirmDeleteGoal}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   );
 }

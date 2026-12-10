@@ -22,6 +22,7 @@ from backend.schemas import (
     StaleStockInfo,
 )
 from backend.services import goals as goal_services
+from backend.services import recurring as recurring_services
 from backend.services.notify import build_rule_alert_message, dispatch_and_log_alert
 from backend.services.prices import PriceFetcher, refresh_all_prices
 from backend.services.rules import evaluate_stop_loss_rule
@@ -200,13 +201,35 @@ def run_daily_goal_job(
     *,
     now_utc: datetime.datetime | None = None,
 ) -> DailyGoalJobResponse:
-    """Execute daily goal status transitions and once-per-type Telegram reminders."""
+    """Execute daily goal checks, recurring occurrence generation, and Telegram reminders."""
     with session_factory() as db:
         settings = get_settings(db)
-        return goal_services.run_daily_goal_checks(
+        goal_result = goal_services.run_daily_goal_checks(
             db,
             reminders_enabled=settings.goal_reminders_enabled,
             now_utc=now_utc,
+        )
+        rec_generated, rec_sent, rec_failed, rec_details = (
+            recurring_services.run_daily_recurring_checks(
+                db,
+                reminders_enabled=settings.recurring_reminders_enabled,
+                now_utc=now_utc,
+            )
+        )
+        return DailyGoalJobResponse(
+            ran_at=goal_result.ran_at,
+            ran_at_ist=goal_result.ran_at_ist,
+            reminders_enabled=goal_result.reminders_enabled,
+            goals_checked=goal_result.goals_checked,
+            completed_count=goal_result.completed_count,
+            missed_count=goal_result.missed_count,
+            reminders_sent=goal_result.reminders_sent,
+            reminders_failed=goal_result.reminders_failed,
+            recurring_reminders_enabled=settings.recurring_reminders_enabled,
+            recurring_generated=rec_generated,
+            recurring_reminders_sent=rec_sent,
+            recurring_reminders_failed=rec_failed,
+            details=[*goal_result.details, *rec_details],
         )
 
 

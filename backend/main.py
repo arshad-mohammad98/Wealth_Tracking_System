@@ -6,7 +6,7 @@ import datetime
 import os
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -32,6 +32,7 @@ from backend.schemas import (
     CategoryKind,
     CategoryRead,
     DailyGoalJobResponse,
+    DashboardUpcomingRead,
     DeleteResponse,
     GoalCreate,
     GoalRead,
@@ -41,6 +42,12 @@ from backend.schemas import (
     PortfolioRead,
     PriceHistoryRead,
     PriceRefreshResponse,
+    RecurringDoneRequest,
+    RecurringOccurrenceRead,
+    RecurringOccurrenceStatus,
+    RecurringTransferCreate,
+    RecurringTransferRead,
+    RecurringTransferUpdate,
     RuleType,
     SettingsRead,
     SettingsUpdate,
@@ -60,6 +67,7 @@ from backend.schemas import (
     TransactionType,
 )
 from backend.services import goals as goal_services
+from backend.services import recurring as recurring_services
 from backend.services.notify import send_test_alert
 
 
@@ -542,9 +550,117 @@ def create_app(
 
     @application.post("/jobs/daily/run", response_model=DailyGoalJobResponse)
     def trigger_daily_goal_job() -> DailyGoalJobResponse:
-        """Run the daily 09:00 IST goal status & Telegram reminder check immediately."""
+        """Run the daily 09:00 IST goal and recurring transfer status & Telegram reminder check."""
         _, session_factory = _ensure_db()
         return run_daily_goal_job(session_factory)
+
+    # ---- Phase 4A Part 2: Recurring Transfer & Dashboard Upcoming Endpoints ----
+
+    @application.get("/recurring", response_model=list[RecurringTransferRead])
+    def read_recurring_transfers(db: Session = Depends(get_db)) -> list[RecurringTransferRead]:
+        """List recurring transfer schedules."""
+        return recurring_services.list_recurring_transfers(db)
+
+    @application.post(
+        "/recurring",
+        response_model=RecurringTransferRead,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def add_recurring_transfer(
+        payload: RecurringTransferCreate,
+        db: Session = Depends(get_db),
+    ) -> RecurringTransferRead:
+        """Create a recurring transfer reminder schedule."""
+        try:
+            return recurring_services.create_recurring_transfer(db, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.put("/recurring/{recurring_id}", response_model=RecurringTransferRead)
+    def edit_recurring_transfer(
+        recurring_id: int,
+        payload: RecurringTransferUpdate,
+        db: Session = Depends(get_db),
+    ) -> RecurringTransferRead:
+        """Update a recurring schedule; regenerates only pending future occurrences."""
+        try:
+            return recurring_services.update_recurring_transfer(db, recurring_id, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.delete("/recurring/{recurring_id}", response_model=DeleteResponse)
+    def remove_recurring_transfer(
+        recurring_id: int,
+        db: Session = Depends(get_db),
+    ) -> DeleteResponse:
+        """Delete a recurring schedule and its pending future occurrences; keeps done history."""
+        try:
+            recurring_services.delete_recurring_transfer(db, recurring_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return DeleteResponse(deleted=True, id=recurring_id)
+
+    @application.get("/recurring/occurrences", response_model=list[RecurringOccurrenceRead])
+    def read_recurring_occurrences(
+        occ_status: RecurringOccurrenceStatus | None = Query(default=None, alias="status"),
+        start_date: str | None = Query(default=None),
+        end_date: str | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> list[RecurringOccurrenceRead]:
+        """List recurring transfer occurrences with optional status and date filters."""
+        parsed_start = _parse_optional_date(start_date, "start_date")
+        parsed_end = _parse_optional_date(end_date, "end_date")
+        try:
+            return recurring_services.list_occurrences(
+                db,
+                status=occ_status,
+                start_date=parsed_start,
+                end_date=parsed_end,
+            )
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.post(
+        "/recurring/occurrences/{occurrence_id}/done",
+        response_model=RecurringOccurrenceRead,
+    )
+    def confirm_recurring_occurrence(
+        occurrence_id: int,
+        payload: RecurringDoneRequest | None = Body(default=None),
+        db: Session = Depends(get_db),
+    ) -> RecurringOccurrenceRead:
+        """Confirm a pending recurring transfer by creating a normal transfer transaction."""
+        try:
+            return recurring_services.mark_occurrence_done(db, occurrence_id, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.post(
+        "/recurring/occurrences/{occurrence_id}/skip",
+        response_model=RecurringOccurrenceRead,
+    )
+    def skip_recurring_occurrence(
+        occurrence_id: int,
+        db: Session = Depends(get_db),
+    ) -> RecurringOccurrenceRead:
+        """Skip a pending recurring transfer occurrence without creating a transaction."""
+        try:
+            return recurring_services.skip_occurrence(db, occurrence_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.get("/dashboard/upcoming", response_model=DashboardUpcomingRead)
+    def read_dashboard_upcoming(db: Session = Depends(get_db)) -> DashboardUpcomingRead:
+        """Return next 30 days of pending due occurrences and active goal deadlines sorted by date."""
+        return recurring_services.get_dashboard_upcoming(db)
 
     return application
 

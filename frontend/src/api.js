@@ -134,4 +134,23 @@ export const api = {
     request(`/goals/${goalId}/cancel`, { method: "POST" }),
   runDailyGoalJob: () =>
     request("/jobs/daily/run", { method: "POST", timeoutMs: 20000 }),
+
+  // Phase 4A Part 2: Recurring Transfers & Upcoming Dashboard
+  getRecurring: () => request("/recurring"),
+  createRecurring: (payload) =>
+    request("/recurring", { method: "POST", body: JSON.stringify(payload) }),
+  updateRecurring: (recurringId, payload) =>
+    request(`/recurring/${recurringId}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteRecurring: (recurringId) =>
+    request(`/recurring/${recurringId}`, { method: "DELETE" }),
+  getRecurringOccurrences: (filters = {}) =>
+    request("/recurring/occurrences", { params: filters }),
+  markRecurringDone: (occurrenceId, payload) =>
+    request(`/recurring/occurrences/${occurrenceId}/done`, {
+      method: "POST",
+      body: payload ? JSON.stringify(payload) : undefined,
+    }),
+  skipRecurringOccurrence: (occurrenceId) =>
+    request(`/recurring/occurrences/${occurrenceId}/skip`, { method: "POST" }),
+  getDashboardUpcoming: () => request("/dashboard/upcoming"),
 };

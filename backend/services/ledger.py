@@ -240,7 +240,12 @@ def _to_transaction_read(tx: Transaction) -> TransactionRead:
     )
 
 
-def create_transaction(db: Session, payload: TransactionCreate) -> TransactionRead:
+def create_transaction(
+    db: Session,
+    payload: TransactionCreate,
+    *,
+    auto_commit: bool = True,
+) -> TransactionRead:
     """Atomically validate rules, check balance under lock, and insert a transaction."""
     amount = _q(payload.amount)
     if amount <= Decimal("0.00"):
@@ -321,7 +326,10 @@ def create_transaction(db: Session, payload: TransactionCreate) -> TransactionRe
             note=payload.note,
         )
         db.add(tx)
-        db.commit()
+        if auto_commit:
+            db.commit()
+        else:
+            db.flush()
     except Exception:
         db.rollback()
         raise

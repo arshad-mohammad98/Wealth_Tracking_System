@@ -30,6 +30,8 @@ from backend.models import (  # noqa: E402
     Goal,
     GoalReminderSent,
     PriceHistory,
+    RecurringOccurrence,
+    RecurringTransfer,
     Setting,
     Stock,
     StockTrade,
@@ -299,6 +301,8 @@ def session_factory(db_engine: Engine) -> sessionmaker[Session]:
 
 
 def _truncate_all_rows(db: Session) -> None:
+    db.execute(delete(RecurringOccurrence))
+    db.execute(delete(RecurringTransfer))
     db.execute(delete(GoalReminderSent))
     db.execute(delete(Goal))
     db.execute(delete(AlertLog))

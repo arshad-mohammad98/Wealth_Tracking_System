@@ -33,6 +33,7 @@ export default function DashboardPage() {
 
   const [summary, setSummary] = useState(null);
   const [goals, setGoals] = useState([]);
+  const [upcoming, setUpcoming] = useState(null);
   const [report, setReport] = useState(null);
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [loadingReport, setLoadingReport] = useState(true);
@@ -43,13 +44,15 @@ export default function DashboardPage() {
     async function loadSummary() {
       setLoadingSummary(true);
       try {
-        const [summaryData, goalsData] = await Promise.all([
+        const [summaryData, goalsData, upcomingData] = await Promise.all([
           api.getSummary(),
           api.getGoals(),
+          api.getDashboardUpcoming(),
         ]);
         if (!cancelled) {
           setSummary(summaryData);
           setGoals(goalsData);
+          setUpcoming(upcomingData);
         }
       } catch (err) {
         if (!cancelled) setError(err.message);
@@ -178,6 +181,67 @@ export default function DashboardPage() {
               </div>
             );
           })()}
+
+          <div className="card">
+            <div className="card-header">
+              <h3 className="card-title">Upcoming (Next 30 Days)</h3>
+              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                <span className="badge badge-neutral">
+                  {upcoming?.due_transfers_count || 0} recurring due
+                </span>
+                <span className="badge badge-neutral">
+                  {upcoming?.goal_deadlines_count || 0} goal deadline(s)
+                </span>
+              </div>
+            </div>
+            {upcoming?.items?.length ? (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Type</th>
+                      <th>Item</th>
+                      <th>Details</th>
+                      <th>Amount</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {upcoming.items.map((item, idx) => (
+                      <tr key={`${item.kind}-${item.occurrence_id || item.goal_id}-${idx}`}>
+                        <td>
+                          <strong>{item.date}</strong>{" "}
+                          <span style={{ color: "var(--text-muted)", fontSize: "0.82rem" }}>
+                            ({item.days_until === 0 ? "today" : `in ${item.days_until}d`})
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              item.kind === "recurring_transfer" ? "badge-near" : "badge-ok"
+                            }`}
+                          >
+                            {item.kind === "recurring_transfer" ? "Transfer" : "Goal"}
+                          </span>
+                        </td>
+                        <td>
+                          <strong>{item.title}</strong>
+                        </td>
+                        <td>{item.subtitle}</td>
+                        <td>{formatINR(item.amount)}</td>
+                        <td>{item.status.replace("_", " ")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div style={{ color: "var(--text-muted)", fontSize: "0.92rem" }}>
+                No due recurring transfers or goal deadlines in the next 30 days.
+              </div>
+            )}
+          </div>
 
           <h3 style={{ marginBottom: "0.75rem" }}>Buckets</h3>
           {summary.accounts?.length ? (

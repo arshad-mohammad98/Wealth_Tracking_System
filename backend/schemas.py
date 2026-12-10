@@ -18,6 +18,9 @@ PriceFreshness = Literal["FRESH", "STALE", "MISSING"]
 GoalStoredStatus = Literal["active", "completed", "missed", "cancelled"]
 GoalTrackingStatus = Literal["ahead", "on_track", "behind", "completed", "missed", "cancelled"]
 GoalReminderType = Literal["d30", "d7", "d0", "missed"]
+RecurringFrequency = Literal["monthly", "weekly"]
+RecurringOccurrenceStatus = Literal["pending", "done", "skipped"]
+UpcomingItemKind = Literal["recurring_transfer", "goal_deadline"]
 
 TWO_PLACES = Decimal("0.01")
 
@@ -508,6 +511,7 @@ class SettingsRead(BaseModel):
     monitor_interval_minutes: int
     monitoring_paused: bool
     goal_reminders_enabled: bool
+    recurring_reminders_enabled: bool
 
 
 class SettingsUpdate(BaseModel):
@@ -518,6 +522,7 @@ class SettingsUpdate(BaseModel):
     monitor_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
     monitoring_paused: bool | None = None
     goal_reminders_enabled: bool | None = None
+    recurring_reminders_enabled: bool | None = None
 
     @field_validator("portfolio_budget")
     @classmethod
@@ -625,7 +630,7 @@ class GoalRead(BaseModel):
 
 
 class DailyGoalJobResponse(BaseModel):
-    """Execution summary for the daily goal status & reminder job."""
+    """Execution summary for the daily goal & recurring transfer job."""
 
     ran_at: datetime.datetime
     ran_at_ist: str
@@ -635,4 +640,147 @@ class DailyGoalJobResponse(BaseModel):
     missed_count: int
     reminders_sent: int
     reminders_failed: int
+    recurring_reminders_enabled: bool = True
+    recurring_generated: int = 0
+    recurring_reminders_sent: int = 0
+    recurring_reminders_failed: int = 0
     details: list[str]
+
+
+class RecurringTransferCreate(BaseModel):
+    """Request body to create a recurring transfer reminder schedule."""
+
+    name: str = Field(min_length=1, max_length=120)
+    from_account_id: int
+    to_account_id: int
+    amount: Decimal = Field(gt=Decimal("0"))
+    frequency: RecurringFrequency
+    day_of_month: int | None = Field(default=None, ge=1, le=28)
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    start_date: datetime.date = Field(default_factory=datetime.date.today)
+    end_date: datetime.date | None = None
+    is_active: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Recurring transfer name cannot be blank.")
+        return cleaned
+
+    @field_validator("amount")
+    @classmethod
+    def validate_amount(cls, value: Decimal) -> Decimal:
+        return _validate_decimal_scale(value, field_label="amount", allow_zero=False)
+
+
+class RecurringTransferUpdate(BaseModel):
+    """Request body to update a recurring transfer reminder schedule."""
+
+    name: str = Field(min_length=1, max_length=120)
+    from_account_id: int
+    to_account_id: int
+    amount: Decimal = Field(gt=Decimal("0"))
+    frequency: RecurringFrequency
+    day_of_month: int | None = Field(default=None, ge=1, le=28)
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    start_date: datetime.date
+    end_date: datetime.date | None = None
+    is_active: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Recurring transfer name cannot be blank.")
+        return cleaned
+
+    @field_validator("amount")
+    @classmethod
+    def validate_amount(cls, value: Decimal) -> Decimal:
+        return _validate_decimal_scale(value, field_label="amount", allow_zero=False)
+
+
+class RecurringTransferRead(BaseModel):
+    """Recurring transfer schedule response."""
+
+    id: int
+    name: str
+    from_account_id: int
+    from_account_name: str
+    to_account_id: int
+    to_account_name: str
+    amount: Decimal
+    frequency: RecurringFrequency
+    day_of_month: int | None
+    weekday: int | None
+    start_date: datetime.date
+    end_date: datetime.date | None
+    is_active: bool
+    next_due_date: datetime.date | None
+    created_at: datetime.datetime
+
+
+class RecurringDoneRequest(BaseModel):
+    """Optional overrides when confirming a recurring transfer occurrence."""
+
+    amount: Decimal | None = Field(default=None, gt=Decimal("0"))
+    date: datetime.date | None = None
+
+    @field_validator("amount")
+    @classmethod
+    def validate_override_amount(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        return _validate_decimal_scale(value, field_label="amount", allow_zero=False)
+
+
+class RecurringOccurrenceRead(BaseModel):
+    """One scheduled recurring transfer occurrence with status and linked transaction info."""
+
+    id: int
+    recurring_id: int
+    name: str
+    from_account_id: int
+    from_account_name: str
+    to_account_id: int
+    to_account_name: str
+    scheduled_amount: Decimal
+    actual_amount: Decimal | None
+    frequency: RecurringFrequency
+    due_date: datetime.date
+    days_until_due: int
+    is_overdue: bool
+    status: RecurringOccurrenceStatus
+    transaction_id: int | None
+    transaction_date: datetime.date | None
+    resolved_at: datetime.datetime | None
+    resolved_at_ist: str | None
+    reminded_at: datetime.datetime | None
+    reminded_at_ist: str | None
+
+
+class DashboardUpcomingItem(BaseModel):
+    """Chronological upcoming item combining recurring transfers and goal deadlines."""
+
+    kind: UpcomingItemKind
+    date: datetime.date
+    days_until: int
+    title: str
+    subtitle: str
+    amount: Decimal
+    status: str
+    occurrence_id: int | None = None
+    goal_id: int | None = None
+
+
+class DashboardUpcomingRead(BaseModel):
+    """Next 30 days of due recurring transfers and upcoming goal deadlines in date order."""
+
+    window_start: datetime.date
+    window_end: datetime.date
+    due_transfers_count: int
+    goal_deadlines_count: int
+    items: list[DashboardUpcomingItem]

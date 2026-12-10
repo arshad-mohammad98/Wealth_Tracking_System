@@ -18,12 +18,13 @@ export function EmptyState({ title, description }) {
   );
 }
 
-export function Banner({ kind = "error", message, onDismiss }) {
-  if (!message) return null;
+export function Banner({ kind = "error", message, children, onDismiss }) {
+  const content = message || children;
+  if (!content) return null;
   return (
     <div className={`alert alert-${kind}`} role="alert">
       <div style={{ display: "flex", justifyContent: "space-between", gap: "0.75rem" }}>
-        <span>{message}</span>
+        <div>{content}</div>
         {onDismiss ? (
           <button
             type="button"
