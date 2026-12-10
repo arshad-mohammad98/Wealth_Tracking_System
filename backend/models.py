@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for the Wealth_Tracking_System money tracker and portfolio."""
+"""SQLAlchemy ORM models for the Wealth_Tracking_System money tracker, portfolio, and goals."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -13,6 +13,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -188,6 +189,52 @@ class AlertLog(Base):
     )
 
     stock: Mapped[Stock] = relationship(foreign_keys=[stock_id])
+
+
+class Goal(Base):
+    """Represents a savings or bucket balance goal with a target deadline."""
+
+    __tablename__ = "goals"
+    __table_args__ = (
+        Index("ix_goals_status_priority_deadline", "status", "priority", "deadline"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), nullable=False)
+    target_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    deadline: Mapped[date] = mapped_column(Date, nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now_naive
+    )
+
+    account: Mapped[Account] = relationship(foreign_keys=[account_id])
+
+
+class GoalReminderSent(Base):
+    """Tracks once-per-type deadline/missed reminders sent for each goal."""
+
+    __tablename__ = "goal_reminders_sent"
+    __table_args__ = (
+        UniqueConstraint("goal_id", "reminder_type", name="uq_goal_reminder_type"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    goal_id: Mapped[int] = mapped_column(
+        ForeignKey("goals.id", ondelete="CASCADE"), nullable=False
+    )
+    reminder_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now_naive
+    )
+
+    goal: Mapped[Goal] = relationship(foreign_keys=[goal_id])
 
 
 class Setting(Base):

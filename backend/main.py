@@ -23,6 +23,7 @@ from backend.database import (
 from backend.scheduler import (
     MonitoringScheduler,
     get_monitoring_status,
+    run_daily_goal_job,
     run_monitoring_cycle,
 )
 from backend.schemas import (
@@ -30,7 +31,11 @@ from backend.schemas import (
     AlertLogRead,
     CategoryKind,
     CategoryRead,
+    DailyGoalJobResponse,
     DeleteResponse,
+    GoalCreate,
+    GoalRead,
+    GoalUpdate,
     MonitoringStatusRead,
     PeriodReportRead,
     PortfolioRead,
@@ -54,6 +59,7 @@ from backend.schemas import (
     TransactionRead,
     TransactionType,
 )
+from backend.services import goals as goal_services
 from backend.services.notify import send_test_alert
 
 
@@ -457,6 +463,88 @@ def create_app(
             db,
             scheduler=scheduler if isinstance(scheduler, MonitoringScheduler) else None,
         )
+
+    # ---- Phase 4A Part 1: Goals & Daily Job Endpoints ----
+
+    @application.get("/goals", response_model=list[GoalRead])
+    def read_goals(db: Session = Depends(get_db)) -> list[GoalRead]:
+        """Return all goals ordered by priority with live pace and status calculations."""
+        return goal_services.list_goals(db)
+
+    @application.post(
+        "/goals",
+        response_model=GoalRead,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def add_goal(
+        payload: GoalCreate,
+        db: Session = Depends(get_db),
+    ) -> GoalRead:
+        """Create a savings or bucket goal."""
+        try:
+            return goal_services.create_goal(db, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.put("/goals/{goal_id}", response_model=GoalRead)
+    def edit_goal(
+        goal_id: int,
+        payload: GoalUpdate,
+        db: Session = Depends(get_db),
+    ) -> GoalRead:
+        """Update goal details."""
+        try:
+            return goal_services.update_goal(db, goal_id, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.delete("/goals/{goal_id}", response_model=DeleteResponse)
+    def remove_goal(
+        goal_id: int,
+        db: Session = Depends(get_db),
+    ) -> DeleteResponse:
+        """Delete a goal and its sent reminder history."""
+        try:
+            goal_services.delete_goal(db, goal_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return DeleteResponse(deleted=True, id=goal_id)
+
+    @application.post("/goals/{goal_id}/complete", response_model=GoalRead)
+    def mark_goal_completed(
+        goal_id: int,
+        db: Session = Depends(get_db),
+    ) -> GoalRead:
+        """Mark a goal as completed."""
+        try:
+            return goal_services.complete_goal(db, goal_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.post("/goals/{goal_id}/cancel", response_model=GoalRead)
+    def mark_goal_cancelled(
+        goal_id: int,
+        db: Session = Depends(get_db),
+    ) -> GoalRead:
+        """Mark a goal as cancelled."""
+        try:
+            return goal_services.cancel_goal(db, goal_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.post("/jobs/daily/run", response_model=DailyGoalJobResponse)
+    def trigger_daily_goal_job() -> DailyGoalJobResponse:
+        """Run the daily 09:00 IST goal status & Telegram reminder check immediately."""
+        _, session_factory = _ensure_db()
+        return run_daily_goal_job(session_factory)
 
     return application
 

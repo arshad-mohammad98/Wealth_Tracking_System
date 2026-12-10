@@ -73,6 +73,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "drift_threshold": "5.00",
     "monitor_interval_minutes": "5",
     "monitoring_paused": "false",
+    "goal_reminders_enabled": "true",
 }
 
 

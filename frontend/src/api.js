@@ -119,4 +119,19 @@ export const api = {
   listAlerts: (filters = {}) => request("/alerts", { params: filters }),
   sendTestAlert: () => request("/alerts/test", { method: "POST", timeoutMs: 15000 }),
   getMonitoringStatus: () => request("/monitoring/status"),
+
+  // Phase 4A: Goals
+  getGoals: () => request("/goals"),
+  createGoal: (payload) =>
+    request("/goals", { method: "POST", body: JSON.stringify(payload) }),
+  updateGoal: (goalId, payload) =>
+    request(`/goals/${goalId}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteGoal: (goalId) =>
+    request(`/goals/${goalId}`, { method: "DELETE" }),
+  completeGoal: (goalId) =>
+    request(`/goals/${goalId}/complete`, { method: "POST" }),
+  cancelGoal: (goalId) =>
+    request(`/goals/${goalId}/cancel`, { method: "POST" }),
+  runDailyGoalJob: () =>
+    request("/jobs/daily/run", { method: "POST", timeoutMs: 20000 }),
 };

@@ -4,6 +4,7 @@ import datetime
 from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -15,10 +16,12 @@ from backend.portfolio_services import (
     get_settings,
 )
 from backend.schemas import (
+    DailyGoalJobResponse,
     MonitoringStatusRead,
     PriceRefreshResponse,
     StaleStockInfo,
 )
+from backend.services import goals as goal_services
 from backend.services.notify import build_rule_alert_message, dispatch_and_log_alert
 from backend.services.prices import PriceFetcher, refresh_all_prices
 from backend.services.rules import evaluate_stop_loss_rule
@@ -31,6 +34,7 @@ from backend.time_utils import (
 )
 
 MONITOR_JOB_ID = "wealth_monitoring_job"
+DAILY_GOAL_JOB_ID = "wealth_daily_goals_job"
 
 
 def should_run_monitoring(
@@ -191,20 +195,44 @@ def run_monitoring_cycle(
             raise
 
 
+def run_daily_goal_job(
+    session_factory: sessionmaker[Session],
+    *,
+    now_utc: datetime.datetime | None = None,
+) -> DailyGoalJobResponse:
+    """Execute daily goal status transitions and once-per-type Telegram reminders."""
+    with session_factory() as db:
+        settings = get_settings(db)
+        return goal_services.run_daily_goal_checks(
+            db,
+            reminders_enabled=settings.goal_reminders_enabled,
+            now_utc=now_utc,
+        )
+
+
 class MonitoringScheduler:
-    """Manages APScheduler lifecycle for periodic market-hours price and rule checks."""
+    """Manages APScheduler lifecycle for periodic market-hours price checks and daily goals."""
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self.session_factory = session_factory
         self.scheduler = BackgroundScheduler(timezone=IST)
 
     def start(self, interval_minutes: int) -> None:
-        """Start the background scheduler with the configured minute interval."""
+        """Start the background scheduler with price monitoring and daily 09:00 IST goal checks."""
         if not self.scheduler.running:
             self.scheduler.add_job(
                 run_monitoring_cycle,
                 trigger=IntervalTrigger(minutes=max(1, interval_minutes), timezone=IST),
                 id=MONITOR_JOB_ID,
+                args=[self.session_factory],
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+            self.scheduler.add_job(
+                run_daily_goal_job,
+                trigger=CronTrigger(hour=9, minute=0, timezone=IST),
+                id=DAILY_GOAL_JOB_ID,
                 args=[self.session_factory],
                 replace_existing=True,
                 max_instances=1,

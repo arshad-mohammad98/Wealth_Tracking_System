@@ -27,6 +27,8 @@ from backend.models import (  # noqa: E402
     Account,
     AlertLog,
     Category,
+    Goal,
+    GoalReminderSent,
     PriceHistory,
     Setting,
     Stock,
@@ -297,6 +299,8 @@ def session_factory(db_engine: Engine) -> sessionmaker[Session]:
 
 
 def _truncate_all_rows(db: Session) -> None:
+    db.execute(delete(GoalReminderSent))
+    db.execute(delete(Goal))
     db.execute(delete(AlertLog))
     db.execute(delete(PriceHistory))
     db.execute(delete(StopLossRule))

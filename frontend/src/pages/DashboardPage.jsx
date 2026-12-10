@@ -32,6 +32,7 @@ export default function DashboardPage() {
   const [endDate, setEndDate] = useState(initialRange.endDate);
 
   const [summary, setSummary] = useState(null);
+  const [goals, setGoals] = useState([]);
   const [report, setReport] = useState(null);
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [loadingReport, setLoadingReport] = useState(true);
@@ -42,8 +43,14 @@ export default function DashboardPage() {
     async function loadSummary() {
       setLoadingSummary(true);
       try {
-        const data = await api.getSummary();
-        if (!cancelled) setSummary(data);
+        const [summaryData, goalsData] = await Promise.all([
+          api.getSummary(),
+          api.getGoals(),
+        ]);
+        if (!cancelled) {
+          setSummary(summaryData);
+          setGoals(goalsData);
+        }
       } catch (err) {
         if (!cancelled) setError(err.message);
       } finally {
@@ -118,6 +125,59 @@ export default function DashboardPage() {
               <div className="metric-value">{formatINR(summary.holdings_value)}</div>
             </div>
           </div>
+
+          {(() => {
+            const activeGoals = goals
+              .filter((g) => g.status === "active")
+              .slice()
+              .sort((a, b) => a.deadline.localeCompare(b.deadline) || a.priority - b.priority);
+            const nearestGoal = activeGoals[0] || null;
+            const behindCount = goals.filter((g) => g.tracking_status === "behind").length;
+            const missedCount = goals.filter((g) => g.tracking_status === "missed").length;
+
+            return (
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">Goals Summary</h3>
+                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <span className={`badge ${behindCount > 0 ? "badge-near" : "badge-ok"}`}>
+                      {behindCount} {behindCount === 1 ? "goal" : "goals"} behind
+                    </span>
+                    {missedCount > 0 ? (
+                      <span className="badge badge-danger">{missedCount} missed</span>
+                    ) : null}
+                  </div>
+                </div>
+                {nearestGoal ? (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      justifyContent: "space-between",
+                      gap: "0.75rem",
+                      alignItems: "center",
+                    }}
+                  >
+                    <div>
+                      <strong>{nearestGoal.name}</strong> ({nearestGoal.account_name}) — nearest
+                      deadline <strong>{nearestGoal.deadline}</strong> ({nearestGoal.days_left} days
+                      left)
+                    </div>
+                    <div style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
+                      {formatINR(nearestGoal.current_amount)} /{" "}
+                      {formatINR(nearestGoal.target_amount)} ({nearestGoal.progress_pct}%)
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ color: "var(--text-muted)", fontSize: "0.92rem" }}>
+                    {goals.length === 0
+                      ? "No goals configured yet. Visit Goals to add a target."
+                      : "No active upcoming goals."}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <h3 style={{ marginBottom: "0.75rem" }}>Buckets</h3>
           {summary.accounts?.length ? (

@@ -52,11 +52,16 @@ Default portfolio budget of **Rs 3,000** (configurable via `settings`) split acr
 - Pure rule engine supporting fixed stop-loss, trailing stop (tracking/resetting `highest_price_since_buy`), profit targets, cooldown windows, and `OK` / `NEAR` / `TRIGGERED` badges
 - APScheduler market-hours monitoring (Mon–Fri `09:15–15:30` IST) with pause/resume setting, UTC storage + IST display, and Telegram Bot API alerts (**alert only; no orders are ever placed**)
 
+### Phase 4A (Part 1) — Goals with Deadlines (Implemented)
+- `goals` and `goal_reminders_sent` tables in MySQL (`Numeric(12,2)` targets, priority ordering, unique `(goal_id, reminder_type)`)
+- Pure pace & projection engine computing remaining amount, days left, required per day/week/month, 90-day average daily net pace, projected completion date (or `"not reachable at current pace"`), and status (`ahead`, `on_track`, `behind`, `completed`, `missed`, `cancelled`)
+- Auto-completion (`completed_at` recorded once) and missed-deadline handling with recovery suggestions (new suggested deadline and higher monthly savings amount)
+- Daily `09:00 Asia/Kolkata` APScheduler job with once-per-type Telegram reminders (`d30`, `d7`, `d0`, `missed`), independent `goal_reminders_enabled` setting, and manual `POST /jobs/daily/run` trigger
+
 ### Frontend — React + Vite SPA (Implemented)
 - Replaced Streamlit with a responsive React + Vite (`react-router-dom`, `recharts`) web app featuring collapsible sidebar navigation, dark/light mode, `/health` offline detection banner, and exact `BigInt`/`Intl.NumberFormat("en-IN")` Indian Rupee formatting
-- Pages: **Dashboard**, **Add Transaction**, **History**, **Portfolio**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
+- Pages: **Dashboard** (including Goals Summary), **Add Transaction**, **History**, **Goals**, **Portfolio**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
 
 ### Upcoming Phases (Not Yet Implemented)
+- **Recurring Transfers & Reports:** Scheduled bucket-to-bucket transfer automation and expanded summary reports
 - **Rebalancing Suggestions:** Buy/sell action suggestions based on target vs. actual drift
-- **Goals with Deadlines:** Target savings and investment goal tracking
-- **Recurring Transfers & Reports:** Scheduled bucket-to-bucket transfer automation and summary reports

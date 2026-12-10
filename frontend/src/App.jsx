@@ -3,6 +3,7 @@ import { BrowserRouter, NavLink, Route, Routes } from "react-router-dom";
 import { API_BASE_URL, api } from "./api.js";
 import AddTransactionPage from "./pages/AddTransactionPage.jsx";
 import AffordabilityPage from "./pages/AffordabilityPage.jsx";
+import GoalsPage from "./pages/GoalsPage.jsx";
 import AlertsPage from "./pages/AlertsPage.jsx";
 import DashboardPage from "./pages/DashboardPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
@@ -15,6 +16,7 @@ const NAV_ITEMS = [
   { to: "/", label: "Dashboard" },
   { to: "/add-transaction", label: "Add Transaction" },
   { to: "/history", label: "History" },
+  { to: "/goals", label: "Goals" },
   { to: "/portfolio", label: "Portfolio" },
   { to: "/stocks", label: "Manage Stocks" },
   { to: "/trades", label: "Trades" },
@@ -169,6 +171,7 @@ export default function App() {
               <Route path="/" element={<DashboardPage />} />
               <Route path="/add-transaction" element={<AddTransactionPage />} />
               <Route path="/history" element={<HistoryPage />} />
+              <Route path="/goals" element={<GoalsPage />} />
               <Route path="/portfolio" element={<PortfolioPage />} />
               <Route path="/stocks" element={<ManageStocksPage />} />
               <Route path="/trades" element={<TradesPage />} />

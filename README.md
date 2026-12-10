@@ -8,6 +8,7 @@ A personal wealth tracking and portfolio alerting application built with a **Pyt
 > - **Phase 1:** Money tracker core (6 buckets, income/expense/transfer/cash-count ledger, atomic balance validation, period reports, history).
 > - **Phase 2:** Portfolio manager (stocks, buy/sell trade ledger, broker cash vs. invested value, average-cost holdings & P/L, allocation drift, affordability).
 > - **Phase 3:** Live prices via `yfinance`, fixed/trailing/profit-target stop-loss rules, IST market-hours APScheduler monitoring, price history charts, and Telegram alerts.
+> - **Phase 4A (Part 1):** Goals with deadlines (per-bucket targets, 90-day pace & projected completion dates, `Ahead` / `On track` / `Behind` / `Missed` / `Completed` statuses, missed recovery suggestions, and daily `09:00 IST` Telegram deadline reminders).
 > - **Frontend:** React + Vite SPA (`react-router-dom`, `recharts`) with dark/light mode, responsive sidebar, exact `Intl.NumberFormat("en-IN")` currency formatting, and offline health detection.
 >
 > See [docs/PLAN.md](docs/PLAN.md) for the full project roadmap.
@@ -19,6 +20,7 @@ Wealth_Tracking_System/
 ├── backend/
 │   ├── services/
 │   │   ├── __init__.py       # Re-exports ledger services
+│   │   ├── goals.py          # Goal pace math, status transitions, CRUD, and daily reminders
 │   │   ├── ledger.py         # Bucket balance calculation, row-locked validation, reporting
 │   │   ├── notify.py         # Telegram Bot API messaging and alerts_log persistence
 │   │   ├── prices.py         # yfinance batch price fetching and bad-price confirmation checks
@@ -27,14 +29,14 @@ Wealth_Tracking_System/
 │   ├── main.py               # FastAPI app, CORS, APScheduler lifecycle, and REST endpoints
 │   ├── models.py             # InnoDB/utf8mb4 ORM models
 │   ├── portfolio_services.py # Broker cash, holdings, P/L, rules CRUD, allocation & affordability
-│   ├── scheduler.py          # APScheduler job runner (Mon-Fri 09:15-15:30 Asia/Kolkata)
+│   ├── scheduler.py          # APScheduler market-hours monitoring & daily 09:00 IST goal checks
 │   ├── schemas.py            # Pydantic request/response schemas (Decimal money types)
 │   ├── seed.py               # Initial accounts, categories, and default settings
 │   └── time_utils.py         # UTC storage and Asia/Kolkata (IST) display/market-hours helpers
 ├── frontend/
 │   ├── src/
 │   │   ├── components/       # Shared UI components (Spinner, ConfirmDialog, MonitoringPanel)
-│   │   ├── pages/            # Dashboard, AddTransaction, History, Portfolio, ManageStocks, Trades, Affordability, Rules, Alerts
+│   │   ├── pages/            # Dashboard, AddTransaction, History, Goals, Portfolio, ManageStocks, Trades, Affordability, Rules, Alerts
 │   │   ├── utils/            # Indian money formatting (formatINR) & validation + Vitest unit tests
 │   │   ├── api.js            # Fetch wrapper with timeout and backend error extraction
 │   │   ├── App.jsx           # Router, sidebar navigation, theme toggle, /health offline banner
@@ -48,6 +50,7 @@ Wealth_Tracking_System/
 │   └── PLAN.md
 ├── tests/
 │   ├── conftest.py
+│   ├── test_goals.py
 │   ├── test_health.py
 │   ├── test_money_tracker.py
 │   ├── test_monitoring_and_alerts.py
@@ -126,16 +129,15 @@ Wealth_Tracking_System/
 
    > **Safety Note:** Automated backend tests strictly require `TEST_DATABASE_URL` with a database name ending in `_test` and refuse to run against `DATABASE_URL`.
 
-## How Monitoring Works
+## How Monitoring & Daily Goal Reminders Work
 
-- An **APScheduler** background job starts automatically with the FastAPI app and runs every `monitor_interval_minutes` (default `5` minutes).
-- **Market Hours Gating:** Scheduled runs only execute **Monday–Friday between 09:15 and 15:30 `Asia/Kolkata` (IST)** when `monitoring_paused` is `false`.
-- **Cycle Steps:**
+- **Stock Price Monitoring:** An **APScheduler** job starts automatically with the FastAPI app and runs every `monitor_interval_minutes` (default `5` minutes) **Monday–Friday between 09:15 and 15:30 `Asia/Kolkata` (IST)** when `monitoring_paused` is `false`.
   1. Batch-fetch latest prices via `yfinance` for active held or target stocks with `yahoo_symbol` configured (e.g., `RELIANCE.NS`).
   2. Reject prices `<= 0`; require a second confirming fetch before saving jumps greater than `30%`.
   3. Save valid prices to `stocks` (`current_price`, `price_updated_at`, `highest_price_since_buy`) and `price_history`.
   4. Evaluate fixed stop-loss, trailing stop, and profit-target rules (skipping zero holdings, inactive rules, stale prices `> 30 min` old during market hours, and cooldown windows).
   5. Send Telegram alerts (including `"Alert only. No order was placed."`) and record every attempt in `alerts_log`. If fetches fail for 3 consecutive cycles during market hours, a once-per-day `fetch_error`/`price_stale` alert is logged/sent.
+- **Daily Goal Checks & Reminders (`09:00 Asia/Kolkata`):** A daily APScheduler cron job updates goal completion/missed statuses, computes missed recovery suggestions, and sends once-per-type Telegram reminders at **30 days (`d30`)**, **7 days (`d7`)**, **0 days (`d0`)**, and **missed (`missed`)** via `goal_reminders_sent`. Goal Telegram reminders use the separate `goal_reminders_enabled` setting (independent of stock `monitoring_paused`) and can also be triggered immediately via `POST /jobs/daily/run` or the **Run Daily Job Now** button on the **Goals** page.
 - All timestamps are stored in **UTC** in MySQL and displayed in **IST**.
 
 ## Running the Application
@@ -165,7 +167,7 @@ Optional: copy `frontend/.env.example` to `frontend/.env` to override `VITE_API_
 
 - Frontend URL: <http://localhost:5173> or <http://127.0.0.1:5173>
 
-Pages available in the sidebar: **Dashboard**, **Add Transaction**, **History**, **Portfolio**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**.
+Pages available in the sidebar: **Dashboard**, **Add Transaction**, **History**, **Goals**, **Portfolio**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**.
 
 ## Running Tests
 

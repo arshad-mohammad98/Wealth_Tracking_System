@@ -15,6 +15,9 @@ TradeSide = Literal["buy", "sell"]
 RuleType = Literal["stop_loss", "trailing", "profit_target", "price_stale", "fetch_error"]
 RuleStatus = Literal["OK", "NEAR", "TRIGGERED", "INACTIVE", "NO_HOLDING", "NO_PRICE"]
 PriceFreshness = Literal["FRESH", "STALE", "MISSING"]
+GoalStoredStatus = Literal["active", "completed", "missed", "cancelled"]
+GoalTrackingStatus = Literal["ahead", "on_track", "behind", "completed", "missed", "cancelled"]
+GoalReminderType = Literal["d30", "d7", "d0", "missed"]
 
 TWO_PLACES = Decimal("0.01")
 
@@ -504,6 +507,7 @@ class SettingsRead(BaseModel):
     drift_threshold: Decimal
     monitor_interval_minutes: int
     monitoring_paused: bool
+    goal_reminders_enabled: bool
 
 
 class SettingsUpdate(BaseModel):
@@ -513,6 +517,7 @@ class SettingsUpdate(BaseModel):
     drift_threshold: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
     monitor_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
     monitoring_paused: bool | None = None
+    goal_reminders_enabled: bool | None = None
 
     @field_validator("portfolio_budget")
     @classmethod
@@ -532,3 +537,102 @@ class SettingsUpdate(BaseModel):
         if quantized > Decimal("100.00"):
             raise ValueError("drift_threshold must be between 0 and 100.")
         return quantized
+
+
+class GoalCreate(BaseModel):
+    """Request body to create a new financial goal."""
+
+    name: str = Field(min_length=1, max_length=120)
+    account_id: int
+    target_amount: Decimal = Field(gt=Decimal("0"))
+    start_date: datetime.date = Field(default_factory=datetime.date.today)
+    deadline: datetime.date
+    priority: int = Field(default=1, ge=1, le=100)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Goal name cannot be blank.")
+        return cleaned
+
+    @field_validator("target_amount")
+    @classmethod
+    def validate_target_amount(cls, value: Decimal) -> Decimal:
+        return _validate_decimal_scale(value, field_label="target_amount", allow_zero=False)
+
+
+class GoalUpdate(BaseModel):
+    """Request body to update an existing goal."""
+
+    name: str = Field(min_length=1, max_length=120)
+    account_id: int
+    target_amount: Decimal = Field(gt=Decimal("0"))
+    start_date: datetime.date
+    deadline: datetime.date
+    priority: int = Field(default=1, ge=1, le=100)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Goal name cannot be blank.")
+        return cleaned
+
+    @field_validator("target_amount")
+    @classmethod
+    def validate_target_amount(cls, value: Decimal) -> Decimal:
+        return _validate_decimal_scale(value, field_label="target_amount", allow_zero=False)
+
+
+class MissedGoalSuggestions(BaseModel):
+    """Actionable recovery options for a missed goal."""
+
+    suggested_new_deadline: datetime.date
+    suggested_monthly_amount: Decimal
+    note: str
+
+
+class GoalRead(BaseModel):
+    """Goal details with calculated balances, pace, projection, and status."""
+
+    id: int
+    name: str
+    account_id: int
+    account_name: str
+    target_amount: Decimal
+    current_amount: Decimal
+    remaining_amount: Decimal
+    start_date: datetime.date
+    deadline: datetime.date
+    days_left: int
+    priority: int
+    status: GoalStoredStatus
+    tracking_status: GoalTrackingStatus
+    progress_pct: Decimal
+    required_per_day: Decimal
+    required_per_week: Decimal
+    required_per_month: Decimal
+    actual_pace_per_day: Decimal
+    projected_completion_date: datetime.date | None
+    projected_reason: str | None
+    missed_suggestions: MissedGoalSuggestions | None
+    completed_at: datetime.datetime | None
+    completed_at_ist: str | None
+    created_at: datetime.datetime
+
+
+class DailyGoalJobResponse(BaseModel):
+    """Execution summary for the daily goal status & reminder job."""
+
+    ran_at: datetime.datetime
+    ran_at_ist: str
+    reminders_enabled: bool
+    goals_checked: int
+    completed_count: int
+    missed_count: int
+    reminders_sent: int
+    reminders_failed: int
+    details: list[str]
