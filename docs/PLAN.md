@@ -2,7 +2,7 @@
 
 ## Overview
 
-`Wealth_Tracking_System` is a personal wealth management system built with FastAPI, SQLAlchemy, MySQL, APScheduler, and Streamlit to organize cash and investment accounts into dedicated buckets, manage a target stock portfolio allocation, track live prices, and send alert-only stop-loss notifications via Telegram.
+`Wealth_Tracking_System` is a personal wealth management system built with FastAPI, SQLAlchemy, MySQL, APScheduler, and React (Vite) to organize cash and investment accounts into dedicated buckets, manage a target stock portfolio allocation, track live prices, and send alert-only stop-loss notifications via Telegram.
 
 ---
 
@@ -39,21 +39,22 @@ Default portfolio budget of **Rs 3,000** (configurable via `settings`) split acr
 - MySQL (`InnoDB`, `utf8mb4`) persistence for `accounts`, `categories`, and `transactions` (with `direction` for cash-count adjustments)
 - Atomic balance validation and concurrent overspend protection (`SELECT ... FOR UPDATE`)
 - Income/expense/transfer/cash-count ledger, period income vs. expense reports, and transaction history with filters and safe delete
-- Streamlit Dashboard, Add Transaction, and History pages with Indian Rupee formatting (`Rs 1,23,456.00`)
 
 ### Phase 2 — Portfolio Manager with Manual Entry (Implemented)
 - `stocks`, `stock_trades`, and `settings` tables in MySQL
 - Separate **Broker cash** vs. **Invested value** tracking and double-count-free net worth in `/summary`
 - Average-cost holding valuation, unrealized P/L (Rs and %), and realized P/L (accounting for buy/sell charges)
 - Allocation engine with editable portfolio budget, target allocation warnings, drift threshold detection, and share affordability (`NOT AFFORDABLE` detection)
-- Streamlit **Portfolio**, **Manage Stocks**, **Trades**, and **Affordability** pages
 
 ### Phase 3 — Live Prices & Stop-Loss Alerts (Alert Only) (Implemented)
 - `stop_loss_rules`, `price_history`, and `alerts_log` tables, plus `stocks.yahoo_symbol` and `stocks.highest_price_since_buy`
 - Batch live price fetching via `yfinance` with bad-data protection (`<= 0` rejected; `> 30%` jumps require a second confirming fetch before saving) and manual price fallback
 - Pure rule engine supporting fixed stop-loss, trailing stop (tracking/resetting `highest_price_since_buy`), profit targets, cooldown windows, and `OK` / `NEAR` / `TRIGGERED` badges
 - APScheduler market-hours monitoring (Mon–Fri `09:15–15:30` IST) with pause/resume setting, UTC storage + IST display, and Telegram Bot API alerts (**alert only; no orders are ever placed**)
-- Streamlit **Portfolio** stop-loss columns, price history charts, **Refresh Prices**, **Monitoring** panel, **Rules** page, and **Alerts** page
+
+### Frontend — React + Vite SPA (Implemented)
+- Replaced Streamlit with a responsive React + Vite (`react-router-dom`, `recharts`) web app featuring collapsible sidebar navigation, dark/light mode, `/health` offline detection banner, and exact `BigInt`/`Intl.NumberFormat("en-IN")` Indian Rupee formatting
+- Pages: **Dashboard**, **Add Transaction**, **History**, **Portfolio**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
 
 ### Upcoming Phases (Not Yet Implemented)
 - **Rebalancing Suggestions:** Buy/sell action suggestions based on target vs. actual drift

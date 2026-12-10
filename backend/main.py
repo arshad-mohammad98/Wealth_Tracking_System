@@ -3,8 +3,11 @@
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 import datetime
+import os
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -69,6 +72,12 @@ def _parse_optional_date(raw_value: str | None, field_name: str) -> datetime.dat
         ) from exc
 
 
+def _get_cors_origins() -> list[str]:
+    load_dotenv()
+    raw = os.getenv("CORS_ORIGINS", "")
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
 def create_app(
     database_url: str | None = None,
     *,
@@ -117,6 +126,16 @@ def create_app(
         yield from get_db_from_factory(session_factory)
 
     application = FastAPI(title="Wealth_Tracking_System", lifespan=lifespan)
+
+    cors_origins = _get_cors_origins()
+    if cors_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @application.get("/health")
     def health(db: Session = Depends(get_db)) -> dict[str, str]:
