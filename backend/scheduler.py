@@ -21,6 +21,7 @@ from backend.schemas import (
     PriceRefreshResponse,
     StaleStockInfo,
 )
+from backend.services import budgets as budget_services
 from backend.services import goals as goal_services
 from backend.services import recurring as recurring_services
 from backend.services.notify import build_rule_alert_message, dispatch_and_log_alert
@@ -216,6 +217,13 @@ def run_daily_goal_job(
                 now_utc=now_utc,
             )
         )
+        _budget_sent, _budget_failed, budget_details = (
+            budget_services.check_and_dispatch_budget_and_balance_alerts(
+                db,
+                budget_alerts_enabled=settings.budget_alerts_enabled,
+                now_utc=now_utc,
+            )
+        )
         return DailyGoalJobResponse(
             ran_at=goal_result.ran_at,
             ran_at_ist=goal_result.ran_at_ist,
@@ -229,7 +237,7 @@ def run_daily_goal_job(
             recurring_generated=rec_generated,
             recurring_reminders_sent=rec_sent,
             recurring_reminders_failed=rec_failed,
-            details=[*goal_result.details, *rec_details],
+            details=[*goal_result.details, *rec_details, *budget_details],
         )
 
 

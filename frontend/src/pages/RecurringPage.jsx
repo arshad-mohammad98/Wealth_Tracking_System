@@ -172,9 +172,9 @@ export default function RecurringPage() {
       return;
     }
 
-    const amtErr = validateMoneyInput(amount, "Amount");
-    if (amtErr) {
-      setError(amtErr);
+    const amtCheck = validateMoneyInput(amount, { label: "Amount" });
+    if (!amtCheck.valid) {
+      setError(amtCheck.error);
       return;
     }
 
@@ -190,17 +190,16 @@ export default function RecurringPage() {
     let payloadDay = null;
     let payloadWeekday = null;
     if (frequency === "monthly") {
-      const domErr = validateWholeNumberInput(dayOfMonth, "Day of month");
-      if (domErr) {
-        setError(domErr);
+      const domCheck = validateWholeNumberInput(dayOfMonth, {
+        min: 1,
+        max: 28,
+        label: "Day of month",
+      });
+      if (!domCheck.valid) {
+        setError(domCheck.error);
         return;
       }
-      const domNum = Number(dayOfMonth);
-      if (domNum < 1 || domNum > 28) {
-        setError("Day of month must be between 1 and 28.");
-        return;
-      }
-      payloadDay = domNum;
+      payloadDay = domCheck.value;
     } else {
       payloadWeekday = Number(weekday);
     }
@@ -209,7 +208,7 @@ export default function RecurringPage() {
       name: trimmed,
       from_account_id: Number(fromAccountId),
       to_account_id: Number(toAccountId),
-      amount: amount.trim(),
+      amount: amtCheck.normalized,
       frequency,
       day_of_month: payloadDay,
       weekday: payloadWeekday,
@@ -263,9 +262,9 @@ export default function RecurringPage() {
       amount: String(occ.scheduled_amount),
       date: getLocalTodayISO(),
     };
-    const amtErr = validateMoneyInput(draft.amount, "Transfer amount");
-    if (amtErr) {
-      setError(amtErr);
+    const amtCheck = validateMoneyInput(draft.amount, { label: "Transfer amount" });
+    if (!amtCheck.valid) {
+      setError(amtCheck.error);
       return;
     }
     if (!draft.date) {
@@ -276,7 +275,7 @@ export default function RecurringPage() {
     setBusyOccId(occ.id);
     try {
       const res = await api.markRecurringDone(occ.id, {
-        amount: draft.amount.trim(),
+        amount: amtCheck.normalized,
         date: draft.date,
       });
       setSuccess(

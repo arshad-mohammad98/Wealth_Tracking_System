@@ -3,7 +3,9 @@ import { BrowserRouter, NavLink, Route, Routes } from "react-router-dom";
 import { API_BASE_URL, api } from "./api.js";
 import AddTransactionPage from "./pages/AddTransactionPage.jsx";
 import AffordabilityPage from "./pages/AffordabilityPage.jsx";
+import BudgetsPage from "./pages/BudgetsPage.jsx";
 import GoalsPage from "./pages/GoalsPage.jsx";
+import RebalancePage from "./pages/RebalancePage.jsx";
 import RecurringPage from "./pages/RecurringPage.jsx";
 import AlertsPage from "./pages/AlertsPage.jsx";
 import DashboardPage from "./pages/DashboardPage.jsx";
@@ -19,7 +21,9 @@ const NAV_ITEMS = [
   { to: "/history", label: "History" },
   { to: "/goals", label: "Goals" },
   { to: "/recurring", label: "Recurring" },
+  { to: "/budgets", label: "Budgets" },
   { to: "/portfolio", label: "Portfolio" },
+  { to: "/rebalance", label: "Rebalance" },
   { to: "/stocks", label: "Manage Stocks" },
   { to: "/trades", label: "Trades" },
   { to: "/affordability", label: "Affordability" },
@@ -175,7 +179,9 @@ export default function App() {
               <Route path="/history" element={<HistoryPage />} />
               <Route path="/goals" element={<GoalsPage />} />
               <Route path="/recurring" element={<RecurringPage />} />
+              <Route path="/budgets" element={<BudgetsPage />} />
               <Route path="/portfolio" element={<PortfolioPage />} />
+              <Route path="/rebalance" element={<RebalancePage />} />
               <Route path="/stocks" element={<ManageStocksPage />} />
               <Route path="/trades" element={<TradesPage />} />
               <Route path="/affordability" element={<AffordabilityPage />} />

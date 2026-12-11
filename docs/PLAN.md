@@ -64,10 +64,14 @@ Default portfolio budget of **Rs 3,000** (configurable via `settings`) split acr
 - **Mark done** (with optional amount/date override) records a normal transfer transaction through the atomic ledger service (`note: "Recurring: <name>"`) and leaves failed validations `pending`; **Skip** records no transaction; editing or deleting a schedule affects only pending future/today occurrences while preserving `done` history
 - `GET /dashboard/upcoming` aggregates the next 30 days of pending transfers and active goal deadlines chronologically
 
+### Phase 4B (Part 1) — Rebalancing Suggestions, Category Budgets & Low-Balance Alerts (Implemented)
+- Pure portfolio rebalancing engine (`backend/services/rebalance.py`): computes `total_portfolio_value = holdings + broker_cash`, target allocations, drift checks against `drift_threshold`, minimum trade value filtering (`min_trade_value`, default Rs 500), stale/missing price skips, target-allocation sum warnings, SELL-first whole-share liquidation with estimated charges (`estimated_charges_pct`) and tax reminder notes (`"Tax impact not calculated. Check holding period and rules."`), BUY capping within `broker_cash + net_sell_proceeds` (reducing largest underweights when cash is short), and `"Suggestions only. No orders are placed."` enforcement
+- `budgets`, `budget_alerts_sent`, and `balance_alerts` tables in MySQL (`Numeric(12,2)` thresholds, unique `(budget_id, month, level)`)
+- Expense-only monthly category budgets (`OK` / `WARNING >= 80%` / `OVER >= 100%`) and bucket minimum-balance checks triggered on expense saves and in the daily `09:00 Asia/Kolkata` job, sending non-crashing Telegram alerts once per level per month for budgets and respecting a 24-hour `last_alerted_at` cooldown for low-balance alerts
+
 ### Frontend — React + Vite SPA (Implemented)
 - Replaced Streamlit with a responsive React + Vite (`react-router-dom`, `recharts`) web app featuring collapsible sidebar navigation, dark/light mode, `/health` offline detection banner, and exact `BigInt`/`Intl.NumberFormat("en-IN")` Indian Rupee formatting
-- Pages: **Dashboard** (Goals Summary + 30-day Upcoming panel), **Add Transaction**, **History**, **Goals**, **Recurring**, **Portfolio**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
+- Pages: **Dashboard** (Goals Summary, 30-day Upcoming panel, Budgets warning/over panel), **Add Transaction**, **History**, **Goals**, **Recurring**, **Budgets**, **Portfolio**, **Rebalance**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
 
 ### Upcoming Phases (Not Yet Implemented)
-- **Rebalancing Suggestions:** Buy/sell action suggestions based on target vs. actual drift
 - **Expanded Reports:** Additional multi-month & goal/portfolio analytics reports

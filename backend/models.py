@@ -292,6 +292,61 @@ class RecurringOccurrence(Base):
     transaction: Mapped["Transaction | None"] = relationship(foreign_keys=[transaction_id])
 
 
+class Budget(Base):
+    """Represents a monthly spending limit for an expense category."""
+
+    __tablename__ = "budgets"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    category_id: Mapped[int] = mapped_column(
+        ForeignKey("categories.id"), unique=True, nullable=False
+    )
+    monthly_limit: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    category: Mapped[Category] = relationship(foreign_keys=[category_id])
+
+
+class BalanceAlert(Base):
+    """Represents a low-balance alert threshold configured for an account bucket."""
+
+    __tablename__ = "balance_alerts"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id"), unique=True, nullable=False
+    )
+    min_balance: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_alerted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    account: Mapped[Account] = relationship(foreign_keys=[account_id])
+
+
+class BudgetAlertSent(Base):
+    """Tracks once-per-month-per-level (80 / 100) Telegram alerts sent for budgets."""
+
+    __tablename__ = "budget_alerts_sent"
+    __table_args__ = (
+        UniqueConstraint("budget_id", "month", "level", name="uq_budget_alert_month_level"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    budget_id: Mapped[int] = mapped_column(
+        ForeignKey("budgets.id", ondelete="CASCADE"), nullable=False
+    )
+    month: Mapped[str] = mapped_column(String(7), nullable=False)
+    level: Mapped[int] = mapped_column(Integer, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now_naive
+    )
+
+    budget: Mapped[Budget] = relationship(foreign_keys=[budget_id])
+
+
 class Setting(Base):
     """Key/value application configuration."""
 

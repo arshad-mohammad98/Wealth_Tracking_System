@@ -153,4 +153,23 @@ export const api = {
   skipRecurringOccurrence: (occurrenceId) =>
     request(`/recurring/occurrences/${occurrenceId}/skip`, { method: "POST" }),
   getDashboardUpcoming: () => request("/dashboard/upcoming"),
+
+  // Phase 4B Part 1: Rebalance, Category Budgets & Low-Balance Alerts
+  getRebalance: () => request("/rebalance"),
+  getBudgets: () => request("/budgets"),
+  createBudget: (payload) =>
+    request("/budgets", { method: "POST", body: JSON.stringify(payload) }),
+  updateBudget: (budgetId, payload) =>
+    request(`/budgets/${budgetId}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteBudget: (budgetId) =>
+    request(`/budgets/${budgetId}`, { method: "DELETE" }),
+  getBudgetsStatus: (month = "") =>
+    request("/budgets/status", { params: month ? { month } : {} }),
+  getBalanceAlerts: () => request("/balance-alerts"),
+  createBalanceAlert: (payload) =>
+    request("/balance-alerts", { method: "POST", body: JSON.stringify(payload) }),
+  updateBalanceAlert: (alertId, payload) =>
+    request(`/balance-alerts/${alertId}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteBalanceAlert: (alertId) =>
+    request(`/balance-alerts/${alertId}`, { method: "DELETE" }),
 };

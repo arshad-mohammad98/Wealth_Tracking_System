@@ -21,6 +21,8 @@ GoalReminderType = Literal["d30", "d7", "d0", "missed"]
 RecurringFrequency = Literal["monthly", "weekly"]
 RecurringOccurrenceStatus = Literal["pending", "done", "skipped"]
 UpcomingItemKind = Literal["recurring_transfer", "goal_deadline"]
+RebalanceAction = Literal["BUY", "SELL", "HOLD"]
+BudgetStatusLabel = Literal["OK", "WARNING", "OVER"]
 
 TWO_PLACES = Decimal("0.01")
 
@@ -512,6 +514,9 @@ class SettingsRead(BaseModel):
     monitoring_paused: bool
     goal_reminders_enabled: bool
     recurring_reminders_enabled: bool
+    min_trade_value: Decimal
+    estimated_charges_pct: Decimal
+    budget_alerts_enabled: bool
 
 
 class SettingsUpdate(BaseModel):
@@ -523,6 +528,30 @@ class SettingsUpdate(BaseModel):
     monitoring_paused: bool | None = None
     goal_reminders_enabled: bool | None = None
     recurring_reminders_enabled: bool | None = None
+    min_trade_value: Decimal | None = Field(default=None, ge=Decimal("0"))
+    estimated_charges_pct: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=Decimal("10")
+    )
+    budget_alerts_enabled: bool | None = None
+
+    @field_validator("min_trade_value")
+    @classmethod
+    def validate_min_trade_value(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        return _validate_decimal_scale(value, field_label="min_trade_value", allow_zero=True)
+
+    @field_validator("estimated_charges_pct")
+    @classmethod
+    def validate_estimated_charges(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        quantized = _validate_decimal_scale(
+            value, field_label="estimated_charges_pct", allow_zero=True
+        )
+        if quantized > Decimal("10.00"):
+            raise ValueError("estimated_charges_pct cannot exceed 10.00.")
+        return quantized
 
     @field_validator("portfolio_budget")
     @classmethod
@@ -784,3 +813,135 @@ class DashboardUpcomingRead(BaseModel):
     due_transfers_count: int
     goal_deadlines_count: int
     items: list[DashboardUpcomingItem]
+
+
+class RebalanceItemRead(BaseModel):
+    """Rebalancing suggestion row for one active stock (suggestion only)."""
+
+    stock_id: int
+    symbol: str
+    name: str
+    risk_tier: RiskTier
+    quantity_held: int
+    avg_buy_price: Decimal
+    current_price: Decimal | None
+    price_freshness: PriceFreshness
+    current_value: Decimal
+    target_value: Decimal
+    current_pct: Decimal
+    target_pct: Decimal
+    drift_pct: Decimal
+    action: RebalanceAction
+    shares: int
+    estimated_amount: Decimal
+    estimated_charges: Decimal
+    reason: str
+    estimated_realized_pl: Decimal | None = None
+    tax_note: str | None = None
+
+
+class RebalanceResponse(BaseModel):
+    """Portfolio rebalancing summary and per-stock BUY/SELL/HOLD suggestions."""
+
+    portfolio_budget: Decimal
+    drift_threshold: Decimal
+    min_trade_value: Decimal
+    estimated_charges_pct: Decimal
+    total_target_pct: Decimal
+    target_pct_warning: str | None
+    broker_cash: Decimal
+    holdings_value: Decimal
+    total_portfolio_value: Decimal
+    estimated_sell_proceeds_net: Decimal
+    estimated_buy_cost: Decimal
+    estimated_leftover_cash: Decimal
+    disclaimer: str
+    items: list[RebalanceItemRead]
+
+
+class BudgetCreate(BaseModel):
+    """Request body to create a monthly spending budget for an expense category."""
+
+    category_id: int
+    monthly_limit: Decimal = Field(gt=Decimal("0"))
+    is_active: bool = True
+
+    @field_validator("monthly_limit")
+    @classmethod
+    def validate_monthly_limit(cls, value: Decimal) -> Decimal:
+        return _validate_decimal_scale(value, field_label="monthly_limit", allow_zero=False)
+
+
+class BudgetUpdate(BaseModel):
+    """Request body to update an existing category budget."""
+
+    monthly_limit: Decimal = Field(gt=Decimal("0"))
+    is_active: bool = True
+
+    @field_validator("monthly_limit")
+    @classmethod
+    def validate_monthly_limit(cls, value: Decimal) -> Decimal:
+        return _validate_decimal_scale(value, field_label="monthly_limit", allow_zero=False)
+
+
+class BudgetRead(BaseModel):
+    """Configured category budget."""
+
+    id: int
+    category_id: int
+    category_name: str
+    monthly_limit: Decimal
+    is_active: bool
+
+
+class BudgetStatusItem(BaseModel):
+    """Monthly spending status for one budgeted expense category."""
+
+    budget_id: int
+    category_id: int
+    category_name: str
+    month: str
+    monthly_limit: Decimal
+    spent: Decimal
+    remaining: Decimal
+    pct_used: Decimal
+    status: BudgetStatusLabel
+
+
+class BalanceAlertCreate(BaseModel):
+    """Request body to configure a low-balance alert for an account bucket."""
+
+    account_id: int
+    min_balance: Decimal = Field(ge=Decimal("0"))
+    is_active: bool = True
+
+    @field_validator("min_balance")
+    @classmethod
+    def validate_min_balance(cls, value: Decimal) -> Decimal:
+        return _validate_decimal_scale(value, field_label="min_balance", allow_zero=True)
+
+
+class BalanceAlertUpdate(BaseModel):
+    """Request body to update a bucket low-balance alert threshold."""
+
+    min_balance: Decimal = Field(ge=Decimal("0"))
+    is_active: bool = True
+
+    @field_validator("min_balance")
+    @classmethod
+    def validate_min_balance(cls, value: Decimal) -> Decimal:
+        return _validate_decimal_scale(value, field_label="min_balance", allow_zero=True)
+
+
+class BalanceAlertRead(BaseModel):
+    """Low-balance alert configuration and live status for a bucket."""
+
+    id: int
+    account_id: int
+    account_name: str
+    min_balance: Decimal
+    current_balance: Decimal
+    is_below_min: bool
+    is_active: bool
+    last_alerted_at: datetime.datetime | None
+    last_alerted_at_ist: str | None

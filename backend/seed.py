@@ -75,6 +75,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "monitoring_paused": "false",
     "goal_reminders_enabled": "true",
     "recurring_reminders_enabled": "true",
+    "min_trade_value": "500.00",
+    "estimated_charges_pct": "0.50",
+    "budget_alerts_enabled": "true",
 }
 
 

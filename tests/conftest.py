@@ -26,6 +26,9 @@ from backend.main import create_app  # noqa: E402
 from backend.models import (  # noqa: E402
     Account,
     AlertLog,
+    BalanceAlert,
+    Budget,
+    BudgetAlertSent,
     Category,
     Goal,
     GoalReminderSent,
@@ -301,6 +304,9 @@ def session_factory(db_engine: Engine) -> sessionmaker[Session]:
 
 
 def _truncate_all_rows(db: Session) -> None:
+    db.execute(delete(BudgetAlertSent))
+    db.execute(delete(Budget))
+    db.execute(delete(BalanceAlert))
     db.execute(delete(RecurringOccurrence))
     db.execute(delete(RecurringTransfer))
     db.execute(delete(GoalReminderSent))

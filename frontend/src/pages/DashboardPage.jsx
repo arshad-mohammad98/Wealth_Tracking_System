@@ -34,6 +34,7 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState(null);
   const [goals, setGoals] = useState([]);
   const [upcoming, setUpcoming] = useState(null);
+  const [budgetStatuses, setBudgetStatuses] = useState([]);
   const [report, setReport] = useState(null);
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [loadingReport, setLoadingReport] = useState(true);
@@ -44,15 +45,17 @@ export default function DashboardPage() {
     async function loadSummary() {
       setLoadingSummary(true);
       try {
-        const [summaryData, goalsData, upcomingData] = await Promise.all([
+        const [summaryData, goalsData, upcomingData, budgetsData] = await Promise.all([
           api.getSummary(),
           api.getGoals(),
           api.getDashboardUpcoming(),
+          api.getBudgetsStatus(),
         ]);
         if (!cancelled) {
           setSummary(summaryData);
           setGoals(goalsData);
           setUpcoming(upcomingData);
+          setBudgetStatuses(budgetsData);
         }
       } catch (err) {
         if (!cancelled) setError(err.message);
@@ -242,6 +245,68 @@ export default function DashboardPage() {
               </div>
             )}
           </div>
+
+          {(() => {
+            const flaggedBudgets = budgetStatuses.filter(
+              (b) => b.status === "WARNING" || b.status === "OVER"
+            );
+            const overCount = budgetStatuses.filter((b) => b.status === "OVER").length;
+            const warnCount = budgetStatuses.filter((b) => b.status === "WARNING").length;
+
+            return (
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">Budgets (This Month)</h3>
+                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <span className={`badge ${overCount > 0 ? "badge-danger" : "badge-neutral"}`}>
+                      {overCount} over
+                    </span>
+                    <span className={`badge ${warnCount > 0 ? "badge-near" : "badge-ok"}`}>
+                      {warnCount} warning
+                    </span>
+                  </div>
+                </div>
+                {budgetStatuses.length === 0 ? (
+                  <div style={{ color: "var(--text-muted)", fontSize: "0.92rem" }}>
+                    No monthly category budgets set yet. Visit Budgets to configure limits.
+                  </div>
+                ) : flaggedBudgets.length === 0 ? (
+                  <div style={{ color: "var(--text-muted)", fontSize: "0.92rem" }}>
+                    All {budgetStatuses.length} active category budget(s) are under 80% used.
+                  </div>
+                ) : (
+                  <div style={{ display: "grid", gap: "0.6rem" }}>
+                    {flaggedBudgets.map((b) => (
+                      <div
+                        key={b.budget_id}
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          justifyContent: "space-between",
+                          gap: "0.5rem",
+                          alignItems: "center",
+                        }}
+                      >
+                        <div>
+                          <strong>{b.category_name}</strong>{" "}
+                          <span
+                            className={`badge ${
+                              b.status === "OVER" ? "badge-danger" : "badge-near"
+                            }`}
+                          >
+                            {b.status} ({b.pct_used}%)
+                          </span>
+                        </div>
+                        <div style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
+                          {formatINR(b.spent)} / {formatINR(b.monthly_limit)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <h3 style={{ marginBottom: "0.75rem" }}>Buckets</h3>
           {summary.accounts?.length ? (

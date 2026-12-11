@@ -153,9 +153,9 @@ export default function GoalsPage() {
       return;
     }
 
-    const amountErr = validateMoneyInput(targetAmount, "Target amount");
-    if (amountErr) {
-      setError(amountErr);
+    const amountCheck = validateMoneyInput(targetAmount, { label: "Target amount" });
+    if (!amountCheck.valid) {
+      setError(amountCheck.error);
       return;
     }
 
@@ -174,24 +174,23 @@ export default function GoalsPage() {
       return;
     }
 
-    const prioErr = validateWholeNumberInput(priority, "Priority");
-    if (prioErr) {
-      setError(prioErr);
-      return;
-    }
-    const prioNum = Number(priority);
-    if (prioNum > 100) {
-      setError("Priority must be between 1 and 100.");
+    const prioCheck = validateWholeNumberInput(priority, {
+      min: 1,
+      max: 100,
+      label: "Priority",
+    });
+    if (!prioCheck.valid) {
+      setError(prioCheck.error);
       return;
     }
 
     const payload = {
       name: trimmedName,
       account_id: Number(accountId),
-      target_amount: targetAmount.trim(),
+      target_amount: amountCheck.normalized,
       start_date: startDate,
       deadline,
-      priority: prioNum,
+      priority: prioCheck.value,
     };
 
     setSubmitting(true);

@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 import datetime
+import logging
 import os
 
 from dotenv import load_dotenv
@@ -29,6 +30,13 @@ from backend.scheduler import (
 from backend.schemas import (
     AccountRead,
     AlertLogRead,
+    BalanceAlertCreate,
+    BalanceAlertRead,
+    BalanceAlertUpdate,
+    BudgetCreate,
+    BudgetRead,
+    BudgetStatusItem,
+    BudgetUpdate,
     CategoryKind,
     CategoryRead,
     DailyGoalJobResponse,
@@ -42,6 +50,7 @@ from backend.schemas import (
     PortfolioRead,
     PriceHistoryRead,
     PriceRefreshResponse,
+    RebalanceResponse,
     RecurringDoneRequest,
     RecurringOccurrenceRead,
     RecurringOccurrenceStatus,
@@ -66,9 +75,13 @@ from backend.schemas import (
     TransactionRead,
     TransactionType,
 )
+from backend.services import budgets as budget_services
 from backend.services import goals as goal_services
+from backend.services import rebalance as rebalance_services
 from backend.services import recurring as recurring_services
 from backend.services.notify import send_test_alert
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_optional_date(raw_value: str | None, field_name: str) -> datetime.date | None:
@@ -191,13 +204,28 @@ def create_app(
         payload: TransactionCreate,
         db: Session = Depends(get_db),
     ) -> TransactionRead:
-        """Validate and create a new transaction."""
+        """Validate and create a new transaction (and run budget/balance checks for expenses)."""
         try:
-            return services.create_transaction(db, payload)
+            created = services.create_transaction(db, payload)
         except services.NotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except services.ValidationError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        if created.type == "expense":
+            try:
+                current_settings = portfolio_services.get_settings(db)
+                budget_services.check_and_dispatch_budget_and_balance_alerts(
+                    db,
+                    budget_alerts_enabled=current_settings.budget_alerts_enabled,
+                    target_month=created.date.strftime("%Y-%m"),
+                    category_id=created.category_id,
+                    account_id=created.account_id,
+                )
+            except Exception as exc:  # pragma: no cover - alert failures must not fail request
+                logger.warning("Post-expense alert check failed: %s", exc)
+
+        return created
 
     @application.get("/transactions", response_model=list[TransactionRead])
     def read_transactions(
@@ -661,6 +689,123 @@ def create_app(
     def read_dashboard_upcoming(db: Session = Depends(get_db)) -> DashboardUpcomingRead:
         """Return next 30 days of pending due occurrences and active goal deadlines sorted by date."""
         return recurring_services.get_dashboard_upcoming(db)
+
+    # ---- Phase 4B Part 1: Rebalancing, Category Budgets & Low-Balance Alerts ----
+
+    @application.get("/rebalance", response_model=RebalanceResponse)
+    def read_rebalance(db: Session = Depends(get_db)) -> RebalanceResponse:
+        """Return BUY/SELL/HOLD portfolio rebalancing suggestions (suggestions only)."""
+        try:
+            return rebalance_services.get_rebalance_suggestions(db)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @application.get("/budgets", response_model=list[BudgetRead])
+    def read_budgets(db: Session = Depends(get_db)) -> list[BudgetRead]:
+        """List configured monthly expense category budgets."""
+        return budget_services.list_budgets(db)
+
+    @application.get("/budgets/status", response_model=list[BudgetStatusItem])
+    def read_budgets_status(
+        month: str | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> list[BudgetStatusItem]:
+        """Compute spent, remaining, % used, and OK/WARNING/OVER status for a month (YYYY-MM)."""
+        try:
+            return budget_services.get_budgets_status(db, month=month)
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.post(
+        "/budgets",
+        response_model=BudgetRead,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def add_budget(
+        payload: BudgetCreate,
+        db: Session = Depends(get_db),
+    ) -> BudgetRead:
+        """Create a monthly limit for an expense category."""
+        try:
+            return budget_services.create_budget(db, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.put("/budgets/{budget_id}", response_model=BudgetRead)
+    def edit_budget(
+        budget_id: int,
+        payload: BudgetUpdate,
+        db: Session = Depends(get_db),
+    ) -> BudgetRead:
+        """Update a category budget's limit or active flag."""
+        try:
+            return budget_services.update_budget(db, budget_id, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.delete("/budgets/{budget_id}", response_model=DeleteResponse)
+    def remove_budget(
+        budget_id: int,
+        db: Session = Depends(get_db),
+    ) -> DeleteResponse:
+        """Delete a category budget and its alert history."""
+        try:
+            budget_services.delete_budget(db, budget_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return DeleteResponse(deleted=True, id=budget_id)
+
+    @application.get("/balance-alerts", response_model=list[BalanceAlertRead])
+    def read_balance_alerts(db: Session = Depends(get_db)) -> list[BalanceAlertRead]:
+        """List configured low-balance alerts with current bucket balances."""
+        return budget_services.list_balance_alerts(db)
+
+    @application.post(
+        "/balance-alerts",
+        response_model=BalanceAlertRead,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def add_balance_alert(
+        payload: BalanceAlertCreate,
+        db: Session = Depends(get_db),
+    ) -> BalanceAlertRead:
+        """Configure a low-balance alert threshold for an active bucket."""
+        try:
+            return budget_services.create_balance_alert(db, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.put("/balance-alerts/{alert_id}", response_model=BalanceAlertRead)
+    def edit_balance_alert(
+        alert_id: int,
+        payload: BalanceAlertUpdate,
+        db: Session = Depends(get_db),
+    ) -> BalanceAlertRead:
+        """Update a low-balance threshold or active toggle."""
+        try:
+            return budget_services.update_balance_alert(db, alert_id, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.delete("/balance-alerts/{alert_id}", response_model=DeleteResponse)
+    def remove_balance_alert(
+        alert_id: int,
+        db: Session = Depends(get_db),
+    ) -> DeleteResponse:
+        """Delete a bucket low-balance alert."""
+        try:
+            budget_services.delete_balance_alert(db, alert_id)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return DeleteResponse(deleted=True, id=alert_id)
 
     return application
 

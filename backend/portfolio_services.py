@@ -272,6 +272,9 @@ def get_settings(db: Session) -> SettingsRead:
     paused_row = db.get(Setting, "monitoring_paused")
     goal_reminders_row = db.get(Setting, "goal_reminders_enabled")
     recurring_reminders_row = db.get(Setting, "recurring_reminders_enabled")
+    min_trade_row = db.get(Setting, "min_trade_value")
+    charges_row = db.get(Setting, "estimated_charges_pct")
+    budget_alerts_row = db.get(Setting, "budget_alerts_enabled")
 
     budget_val = Decimal(budget_row.value if budget_row else DEFAULT_SETTINGS["portfolio_budget"])
     drift_val = Decimal(drift_row.value if drift_row else DEFAULT_SETTINGS["drift_threshold"])
@@ -291,6 +294,17 @@ def get_settings(db: Session) -> SettingsRead:
         if recurring_reminders_row
         else DEFAULT_SETTINGS["recurring_reminders_enabled"]
     ).lower() == "true"
+    min_trade_val = Decimal(
+        min_trade_row.value if min_trade_row else DEFAULT_SETTINGS["min_trade_value"]
+    )
+    charges_val = Decimal(
+        charges_row.value if charges_row else DEFAULT_SETTINGS["estimated_charges_pct"]
+    )
+    budget_alerts_val = (
+        budget_alerts_row.value
+        if budget_alerts_row
+        else DEFAULT_SETTINGS["budget_alerts_enabled"]
+    ).lower() == "true"
 
     return SettingsRead(
         portfolio_budget=_q(budget_val),
@@ -299,6 +313,9 @@ def get_settings(db: Session) -> SettingsRead:
         monitoring_paused=paused_val,
         goal_reminders_enabled=goal_reminders_val,
         recurring_reminders_enabled=recurring_reminders_val,
+        min_trade_value=_q(min_trade_val),
+        estimated_charges_pct=_q(charges_val),
+        budget_alerts_enabled=budget_alerts_val,
     )
 
 
@@ -320,6 +337,14 @@ def update_settings(db: Session, payload: SettingsUpdate) -> SettingsRead:
     if payload.recurring_reminders_enabled is not None:
         updates["recurring_reminders_enabled"] = (
             "true" if payload.recurring_reminders_enabled else "false"
+        )
+    if payload.min_trade_value is not None:
+        updates["min_trade_value"] = f"{_q(payload.min_trade_value):.2f}"
+    if payload.estimated_charges_pct is not None:
+        updates["estimated_charges_pct"] = f"{_q(payload.estimated_charges_pct):.2f}"
+    if payload.budget_alerts_enabled is not None:
+        updates["budget_alerts_enabled"] = (
+            "true" if payload.budget_alerts_enabled else "false"
         )
 
     for key, val in updates.items():
