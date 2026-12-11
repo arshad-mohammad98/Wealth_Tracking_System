@@ -24,6 +24,7 @@ from backend.schemas import (
 from backend.services import budgets as budget_services
 from backend.services import goals as goal_services
 from backend.services import recurring as recurring_services
+from backend.services import reports as report_services
 from backend.services.notify import build_rule_alert_message, dispatch_and_log_alert
 from backend.services.prices import PriceFetcher, refresh_all_prices
 from backend.services.rules import evaluate_stop_loss_rule
@@ -224,6 +225,11 @@ def run_daily_goal_job(
                 now_utc=now_utc,
             )
         )
+        snapshot = report_services.capture_daily_net_worth_snapshot(db, now_utc=now_utc)
+        snapshot_detail = (
+            f"Saved net worth snapshot for {snapshot.snapshot_date.isoformat()} "
+            f"(Rs {snapshot.total:.2f})."
+        )
         return DailyGoalJobResponse(
             ran_at=goal_result.ran_at,
             ran_at_ist=goal_result.ran_at_ist,
@@ -237,7 +243,7 @@ def run_daily_goal_job(
             recurring_generated=rec_generated,
             recurring_reminders_sent=rec_sent,
             recurring_reminders_failed=rec_failed,
-            details=[*goal_result.details, *rec_details, *budget_details],
+            details=[*goal_result.details, *rec_details, *budget_details, snapshot_detail],
         )
 
 

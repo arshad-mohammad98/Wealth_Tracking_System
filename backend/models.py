@@ -347,6 +347,24 @@ class BudgetAlertSent(Base):
     budget: Mapped[Budget] = relationship(foreign_keys=[budget_id])
 
 
+class NetWorthSnapshot(Base):
+    """Daily net worth breakdown snapshot (bank, cash, broker cash, holdings, total)."""
+
+    __tablename__ = "net_worth_snapshots"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    snapshot_date: Mapped[date] = mapped_column(Date, unique=True, nullable=False)
+    bank_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    cash_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    broker_cash: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    holdings_value: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now_naive
+    )
+
+
 class Setting(Base):
     """Key/value application configuration."""
 

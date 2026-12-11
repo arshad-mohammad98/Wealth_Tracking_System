@@ -11,6 +11,7 @@ A personal wealth tracking and portfolio alerting application built with a **Pyt
 > - **Phase 4A (Part 1):** Goals with deadlines (per-bucket targets, 90-day pace & projected completion dates, `Ahead` / `On track` / `Behind` / `Missed` / `Completed` statuses, missed recovery suggestions, and daily `09:00 IST` Telegram deadline reminders).
 > - **Phase 4A (Part 2):** Recurring transfer reminders (`monthly` day 1–28 / `weekly` schedules, idempotent 35-day occurrence generation, due & +2-day overdue Telegram reminders, user-confirmed Mark done with ledger validation, Skip, and 30-day Dashboard Upcoming panel).
 > - **Phase 4B (Part 1):** Portfolio rebalancing suggestions (suggestions only, whole-share sells first, estimated charges & leftover cash, tax disclaimer notes), monthly expense category budgets (`WARNING >= 80%`, `OVER >= 100%` alerts once per level per month), and bucket low-balance alerts with 24-hour cooldown.
+> - **Phase 4B (Part 2):** Emergency fund tracker (`Safe` / `Building` / `Low`, target months, counted buckets, lookback & manual override, Bank C goal creation), daily `net_worth_snapshots`, unified monthly reports with MoM comparisons, and CSV / 4-sheet Excel (`openpyxl`) exports.
 > - **Frontend:** React + Vite SPA (`react-router-dom`, `recharts`) with dark/light mode, responsive sidebar, exact `Intl.NumberFormat("en-IN")` currency formatting, and offline health detection.
 >
 > See [docs/PLAN.md](docs/PLAN.md) for the full project roadmap.
@@ -23,12 +24,14 @@ Wealth_Tracking_System/
 │   ├── services/
 │   │   ├── __init__.py       # Re-exports ledger services
 │   │   ├── budgets.py        # Monthly expense budgets, status bars, and low-balance 24h alerts
+│   │   ├── emergency.py      # Emergency fund coverage, lookback/override settings & goal linking
 │   │   ├── goals.py          # Goal pace math, status transitions, CRUD, and daily reminders
 │   │   ├── ledger.py         # Bucket balance calculation, row-locked validation, reporting
 │   │   ├── notify.py         # Telegram Bot API messaging and alerts_log persistence
 │   │   ├── prices.py         # yfinance batch price fetching and bad-price confirmation checks
 │   │   ├── rebalance.py      # Pure SELL-first, cash-capped BUY/SELL/HOLD suggestion engine
 │   │   ├── recurring.py      # Recurring schedules, 35-day occurrences, confirmations & upcoming feed
+│   │   ├── reports.py        # Net worth snapshots, monthly reports, CSV & Excel (openpyxl) exports
 │   │   └── rules.py          # Pure stop-loss, trailing-stop, profit-target, and cooldown engine
 │   ├── database.py           # SQLAlchemy MySQL engine (pool_pre_ping), startup init & schema checks
 │   ├── main.py               # FastAPI app, CORS, APScheduler lifecycle, and REST endpoints
@@ -41,7 +44,7 @@ Wealth_Tracking_System/
 ├── frontend/
 │   ├── src/
 │   │   ├── components/       # Shared UI components (Spinner, ConfirmDialog, MonitoringPanel)
-│   │   ├── pages/            # Dashboard, AddTransaction, History, Goals, Recurring, Budgets, Portfolio, Rebalance, ManageStocks, Trades, Affordability, Rules, Alerts
+│   │   ├── pages/            # Dashboard, AddTransaction, History, Goals, Recurring, Budgets, EmergencyFund, Reports, NetWorth, Portfolio, Rebalance, ManageStocks, Trades, Affordability, Rules, Alerts
 │   │   ├── utils/            # Indian money formatting (formatINR) & validation + Vitest unit tests
 │   │   ├── api.js            # Fetch wrapper with timeout and backend error extraction
 │   │   ├── App.jsx           # Router, sidebar navigation, theme toggle, /health offline banner
@@ -55,6 +58,7 @@ Wealth_Tracking_System/
 │   └── PLAN.md
 ├── tests/
 │   ├── conftest.py
+│   ├── test_emergency_reports_snapshots.py
 │   ├── test_goals.py
 │   ├── test_health.py
 │   ├── test_money_tracker.py
@@ -144,8 +148,8 @@ Wealth_Tracking_System/
   3. Save valid prices to `stocks` (`current_price`, `price_updated_at`, `highest_price_since_buy`) and `price_history`.
   4. Evaluate fixed stop-loss, trailing stop, and profit-target rules (skipping zero holdings, inactive rules, stale prices `> 30 min` old during market hours, and cooldown windows).
   5. Send Telegram alerts (including `"Alert only. No order was placed."`) and record every attempt in `alerts_log`. If fetches fail for 3 consecutive cycles during market hours, a once-per-day `fetch_error`/`price_stale` alert is logged/sent.
-- **Daily Checks, Budgets & Low-Balance Alerts (`09:00 Asia/Kolkata`):**
-  - Goals (`d30`, `d7`, `d0`, `missed`) and recurring transfer occurrences (35-day generation, due + 2-day overdue reminders) are evaluated daily at `09:00 IST` (and via `POST /jobs/daily/run`).
+- **Daily Checks, Budgets, Net Worth & Alerts (`09:00 Asia/Kolkata`):**
+  - Goals (`d30`, `d7`, `d0`, `missed`) and recurring transfer occurrences (35-day generation, due + 2-day overdue reminders) are evaluated daily at `09:00 IST` (and via `POST /jobs/daily/run`), which also captures today's idempotent `net_worth_snapshots` row (`POST /snapshots/run` also captures it on demand).
   - Monthly expense category budgets (`WARNING >= 80%`, `OVER >= 100%`) and bucket minimum balance thresholds (`< min_balance`, 24-hour `last_alerted_at` cooldown) are evaluated whenever an expense transaction is saved (`POST /transactions`) and in the daily `09:00 IST` job. Budget alerts respect the `budget_alerts_enabled` toggle, and all Telegram failures are logged without crashing requests or the scheduler.
 - All timestamps are stored in **UTC** in MySQL and displayed in **IST**.
 
@@ -176,7 +180,7 @@ Optional: copy `frontend/.env.example` to `frontend/.env` to override `VITE_API_
 
 - Frontend URL: <http://localhost:5173> or <http://127.0.0.1:5173>
 
-Pages available in the sidebar: **Dashboard**, **Add Transaction**, **History**, **Goals**, **Recurring**, **Budgets**, **Portfolio**, **Rebalance**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**.
+Pages available in the sidebar: **Dashboard**, **Add Transaction**, **History**, **Goals**, **Recurring**, **Budgets**, **Emergency Fund**, **Reports**, **Net Worth**, **Portfolio**, **Rebalance**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**.
 
 ## Running Tests
 

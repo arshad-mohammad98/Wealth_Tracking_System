@@ -59,7 +59,7 @@ async function request(path, { method = "GET", params, body, timeoutMs = 10000 }
   };
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(body);
+    init.body = typeof body === "string" ? body : JSON.stringify(body);
   }
 
   let response;
@@ -80,6 +80,44 @@ async function request(path, { method = "GET", params, body, timeoutMs = 10000 }
   }
 
   return response.json();
+}
+
+async function downloadFile(path, { params, defaultFilename = "export.bin", timeoutMs = 20000 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const url = `${API_BASE_URL}${path}${buildQuery(params)}`;
+
+  let response;
+  try {
+    response = await fetch(url, { method: "GET", signal: controller.signal });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err?.name === "AbortError") {
+      throw new APIError(`Download timed out after ${timeoutMs / 1000}s.`, 0);
+    }
+    throw new APIError(`Could not reach backend at ${API_BASE_URL}.`, 0);
+  }
+  clearTimeout(timer);
+
+  if (!response.ok) {
+    const message = await extractErrorMessage(response);
+    throw new APIError(message, response.status);
+  }
+
+  const blob = await response.blob();
+  const disposition = response.headers.get("content-disposition") || "";
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  const filename = match ? match[1] : defaultFilename;
+
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
+  return filename;
 }
 
 export const api = {
@@ -122,33 +160,26 @@ export const api = {
 
   // Phase 4A: Goals
   getGoals: () => request("/goals"),
-  createGoal: (payload) =>
-    request("/goals", { method: "POST", body: JSON.stringify(payload) }),
+  createGoal: (payload) => request("/goals", { method: "POST", body: payload }),
   updateGoal: (goalId, payload) =>
-    request(`/goals/${goalId}`, { method: "PUT", body: JSON.stringify(payload) }),
-  deleteGoal: (goalId) =>
-    request(`/goals/${goalId}`, { method: "DELETE" }),
-  completeGoal: (goalId) =>
-    request(`/goals/${goalId}/complete`, { method: "POST" }),
-  cancelGoal: (goalId) =>
-    request(`/goals/${goalId}/cancel`, { method: "POST" }),
-  runDailyGoalJob: () =>
-    request("/jobs/daily/run", { method: "POST", timeoutMs: 20000 }),
+    request(`/goals/${goalId}`, { method: "PUT", body: payload }),
+  deleteGoal: (goalId) => request(`/goals/${goalId}`, { method: "DELETE" }),
+  completeGoal: (goalId) => request(`/goals/${goalId}/complete`, { method: "POST" }),
+  cancelGoal: (goalId) => request(`/goals/${goalId}/cancel`, { method: "POST" }),
+  runDailyGoalJob: () => request("/jobs/daily/run", { method: "POST", timeoutMs: 20000 }),
 
   // Phase 4A Part 2: Recurring Transfers & Upcoming Dashboard
   getRecurring: () => request("/recurring"),
-  createRecurring: (payload) =>
-    request("/recurring", { method: "POST", body: JSON.stringify(payload) }),
+  createRecurring: (payload) => request("/recurring", { method: "POST", body: payload }),
   updateRecurring: (recurringId, payload) =>
-    request(`/recurring/${recurringId}`, { method: "PUT", body: JSON.stringify(payload) }),
-  deleteRecurring: (recurringId) =>
-    request(`/recurring/${recurringId}`, { method: "DELETE" }),
+    request(`/recurring/${recurringId}`, { method: "PUT", body: payload }),
+  deleteRecurring: (recurringId) => request(`/recurring/${recurringId}`, { method: "DELETE" }),
   getRecurringOccurrences: (filters = {}) =>
     request("/recurring/occurrences", { params: filters }),
   markRecurringDone: (occurrenceId, payload) =>
     request(`/recurring/occurrences/${occurrenceId}/done`, {
       method: "POST",
-      body: payload ? JSON.stringify(payload) : undefined,
+      body: payload !== undefined ? payload : undefined,
     }),
   skipRecurringOccurrence: (occurrenceId) =>
     request(`/recurring/occurrences/${occurrenceId}/skip`, { method: "POST" }),
@@ -157,19 +188,42 @@ export const api = {
   // Phase 4B Part 1: Rebalance, Category Budgets & Low-Balance Alerts
   getRebalance: () => request("/rebalance"),
   getBudgets: () => request("/budgets"),
-  createBudget: (payload) =>
-    request("/budgets", { method: "POST", body: JSON.stringify(payload) }),
+  createBudget: (payload) => request("/budgets", { method: "POST", body: payload }),
   updateBudget: (budgetId, payload) =>
-    request(`/budgets/${budgetId}`, { method: "PUT", body: JSON.stringify(payload) }),
-  deleteBudget: (budgetId) =>
-    request(`/budgets/${budgetId}`, { method: "DELETE" }),
+    request(`/budgets/${budgetId}`, { method: "PUT", body: payload }),
+  deleteBudget: (budgetId) => request(`/budgets/${budgetId}`, { method: "DELETE" }),
   getBudgetsStatus: (month = "") =>
     request("/budgets/status", { params: month ? { month } : {} }),
   getBalanceAlerts: () => request("/balance-alerts"),
   createBalanceAlert: (payload) =>
-    request("/balance-alerts", { method: "POST", body: JSON.stringify(payload) }),
+    request("/balance-alerts", { method: "POST", body: payload }),
   updateBalanceAlert: (alertId, payload) =>
-    request(`/balance-alerts/${alertId}`, { method: "PUT", body: JSON.stringify(payload) }),
+    request(`/balance-alerts/${alertId}`, { method: "PUT", body: payload }),
   deleteBalanceAlert: (alertId) =>
     request(`/balance-alerts/${alertId}`, { method: "DELETE" }),
+
+  // Phase 4B Part 2: Emergency Fund, Net Worth Snapshots, Reports & Exports
+  getEmergencyFund: () => request("/emergency-fund"),
+  getEmergencyFundSettings: () => request("/emergency-fund/settings"),
+  updateEmergencyFundSettings: (payload) =>
+    request("/emergency-fund/settings", { method: "PUT", body: payload }),
+  createEmergencyFundGoal: (payload) =>
+    request("/emergency-fund/create-goal", {
+      method: "POST",
+      body: payload !== undefined ? payload : undefined,
+    }),
+  runNetWorthSnapshot: () => request("/snapshots/run", { method: "POST" }),
+  getMonthlyReport: (month = "") =>
+    request("/reports/monthly", { params: month ? { month } : {} }),
+  getNetWorthHistory: (filters = {}) => request("/reports/net-worth", { params: filters }),
+  downloadTransactionsCsv: (filters = {}) =>
+    downloadFile("/reports/export/transactions.csv", {
+      params: filters,
+      defaultFilename: "transactions.csv",
+    }),
+  downloadMonthlyXlsx: (month = "") =>
+    downloadFile("/reports/export/monthly.xlsx", {
+      params: month ? { month } : {},
+      defaultFilename: `wealth_report_${month || "monthly"}.xlsx`,
+    }),
 };

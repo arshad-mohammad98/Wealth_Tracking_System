@@ -69,9 +69,14 @@ Default portfolio budget of **Rs 3,000** (configurable via `settings`) split acr
 - `budgets`, `budget_alerts_sent`, and `balance_alerts` tables in MySQL (`Numeric(12,2)` thresholds, unique `(budget_id, month, level)`)
 - Expense-only monthly category budgets (`OK` / `WARNING >= 80%` / `OVER >= 100%`) and bucket minimum-balance checks triggered on expense saves and in the daily `09:00 Asia/Kolkata` job, sending non-crashing Telegram alerts once per level per month for budgets and respecting a 24-hour `last_alerted_at` cooldown for low-balance alerts
 
+### Phase 4B (Part 2) — Emergency Fund, Net Worth History & Reports (Implemented)
+- **Emergency Fund Tracker (`backend/services/emergency.py`):** Configurable `target_months` (default `6`), `lookback_months` (default `3`), counted accounts (default `Bank C`, supports adding `Cash Reserve` or other active buckets), and optional `manual_monthly_expense` override; scales shorter histories to 30 days, returns `"not enough data"` when zero expenses exist without override, computes shortfall, months covered, `Safe` / `Building` / `Low` status, and creates a linked `Goal` on Bank C
+- **Net Worth History (`net_worth_snapshots`):** Daily `09:00 Asia/Kolkata` snapshot (plus `POST /snapshots/run`), storing `bank_total`, `cash_total`, `broker_cash`, `holdings_value`, and `total` idempotently per day without double-counting Broker Account balance; UI states honestly that history starts from the first saved snapshot
+- **Monthly Reports & Exports (`backend/services/reports.py`):** Unified `GET /reports/monthly?month=YYYY-MM` (reusing ledger/budget/goal/portfolio calculations, savings rate handling zero income cleanly, MoM comparison, top 5 expenses, net worth span), `GET /reports/net-worth`, filtered `transactions.csv` export, and 4-sheet `monthly.xlsx` workbook (`Summary`, `Expenses by Category`, `Transactions`, `Portfolio`) with two-decimal money formatting
+
 ### Frontend — React + Vite SPA (Implemented)
 - Replaced Streamlit with a responsive React + Vite (`react-router-dom`, `recharts`) web app featuring collapsible sidebar navigation, dark/light mode, `/health` offline detection banner, and exact `BigInt`/`Intl.NumberFormat("en-IN")` Indian Rupee formatting
-- Pages: **Dashboard** (Goals Summary, 30-day Upcoming panel, Budgets warning/over panel), **Add Transaction**, **History**, **Goals**, **Recurring**, **Budgets**, **Portfolio**, **Rebalance**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
+- Pages: **Dashboard** (Emergency Fund mini-card, Goals Summary, 30-day Upcoming panel, Budgets warning/over panel), **Add Transaction**, **History**, **Goals**, **Recurring**, **Budgets**, **Emergency Fund**, **Reports**, **Net Worth**, **Portfolio**, **Rebalance**, **Manage Stocks**, **Trades**, **Affordability**, **Rules**, and **Alerts**
 
-### Upcoming Phases (Not Yet Implemented)
-- **Expanded Reports:** Additional multi-month & goal/portfolio analytics reports
+### Complete
+All planned wealth tracking, portfolio alerting, planning, budgeting, emergency fund, net worth history, and reporting modules are implemented.

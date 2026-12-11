@@ -78,6 +78,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "min_trade_value": "500.00",
     "estimated_charges_pct": "0.50",
     "budget_alerts_enabled": "true",
+    "emergency_target_months": "6",
+    "emergency_lookback_months": "3",
+    "emergency_account_ids": "",
+    "emergency_manual_monthly_expense": "",
 }
 
 

@@ -3,12 +3,14 @@
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 import datetime
+import io
 import logging
 import os
 
 from dotenv import load_dotenv
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -42,10 +44,16 @@ from backend.schemas import (
     DailyGoalJobResponse,
     DashboardUpcomingRead,
     DeleteResponse,
+    EmergencyFundRead,
+    EmergencyFundSettingsRead,
+    EmergencyFundSettingsUpdate,
+    EmergencyGoalCreateRequest,
     GoalCreate,
     GoalRead,
     GoalUpdate,
     MonitoringStatusRead,
+    MonthlyReportRead,
+    NetWorthSnapshotRead,
     PeriodReportRead,
     PortfolioRead,
     PriceHistoryRead,
@@ -76,9 +84,11 @@ from backend.schemas import (
     TransactionType,
 )
 from backend.services import budgets as budget_services
+from backend.services import emergency as emergency_services
 from backend.services import goals as goal_services
 from backend.services import rebalance as rebalance_services
 from backend.services import recurring as recurring_services
+from backend.services import reports as report_services
 from backend.services.notify import send_test_alert
 
 logger = logging.getLogger(__name__)
@@ -806,6 +816,127 @@ def create_app(
         except services.NotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         return DeleteResponse(deleted=True, id=alert_id)
+
+    # ---- Phase 4B Part 2: Emergency Fund, Net Worth Snapshots, Reports & Exports ----
+
+    @application.get("/emergency-fund", response_model=EmergencyFundRead)
+    def read_emergency_fund(db: Session = Depends(get_db)) -> EmergencyFundRead:
+        """Compute emergency fund target, months covered, shortfall, and status."""
+        return emergency_services.get_emergency_fund_status(db)
+
+    @application.get("/emergency-fund/settings", response_model=EmergencyFundSettingsRead)
+    def read_emergency_fund_settings(
+        db: Session = Depends(get_db),
+    ) -> EmergencyFundSettingsRead:
+        """Return emergency fund configuration settings."""
+        return emergency_services.get_emergency_fund_settings(db)
+
+    @application.put("/emergency-fund/settings", response_model=EmergencyFundSettingsRead)
+    def edit_emergency_fund_settings(
+        payload: EmergencyFundSettingsUpdate,
+        db: Session = Depends(get_db),
+    ) -> EmergencyFundSettingsRead:
+        """Update emergency fund configuration settings."""
+        try:
+            return emergency_services.update_emergency_fund_settings(db, payload)
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.post(
+        "/emergency-fund/create-goal",
+        response_model=GoalRead,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_goal_for_emergency_fund(
+        payload: EmergencyGoalCreateRequest | None = Body(default=None),
+        db: Session = Depends(get_db),
+    ) -> GoalRead:
+        """Create a Goal on Bank C using the calculated emergency fund target amount."""
+        try:
+            return emergency_services.create_emergency_fund_goal(db, payload)
+        except services.NotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.post("/snapshots/run", response_model=NetWorthSnapshotRead)
+    def trigger_net_worth_snapshot(db: Session = Depends(get_db)) -> NetWorthSnapshotRead:
+        """Capture or update today's net worth snapshot."""
+        return report_services.capture_daily_net_worth_snapshot(db)
+
+    @application.get("/reports/monthly", response_model=MonthlyReportRead)
+    def read_monthly_report(
+        month: str | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> MonthlyReportRead:
+        """Return monthly income/expense, comparison, budgets, goals, portfolio, and snapshots."""
+        try:
+            return report_services.get_monthly_report(db, month=month)
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.get("/reports/net-worth", response_model=list[NetWorthSnapshotRead])
+    def read_net_worth_history(
+        start_date: str | None = Query(default=None),
+        end_date: str | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> list[NetWorthSnapshotRead]:
+        """List saved daily net worth snapshots chronologically."""
+        parsed_start = _parse_optional_date(start_date, "start_date")
+        parsed_end = _parse_optional_date(end_date, "end_date")
+        try:
+            return report_services.list_net_worth_snapshots(
+                db,
+                start_date=parsed_start,
+                end_date=parsed_end,
+            )
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @application.get("/reports/export/transactions.csv")
+    def download_transactions_csv(
+        start_date: str | None = Query(default=None),
+        end_date: str | None = Query(default=None),
+        account_id: int | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> StreamingResponse:
+        """Export filtered ledger transactions as a CSV file."""
+        parsed_start = _parse_optional_date(start_date, "start_date")
+        parsed_end = _parse_optional_date(end_date, "end_date")
+        try:
+            csv_text = report_services.export_transactions_csv(
+                db,
+                start_date=parsed_start,
+                end_date=parsed_end,
+                account_id=account_id,
+            )
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            io.BytesIO(csv_text.encode("utf-8")),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="transactions.csv"'},
+        )
+
+    @application.get("/reports/export/monthly.xlsx")
+    def download_monthly_xlsx(
+        month: str | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> StreamingResponse:
+        """Export monthly summary, category expenses, transactions, and portfolio as XLSX."""
+        try:
+            resolved_month, xlsx_bytes = report_services.export_monthly_xlsx(db, month=month)
+        except services.ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            io.BytesIO(xlsx_bytes),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f'attachment; filename="wealth_report_{resolved_month}.xlsx"'
+            },
+        )
 
     return application
 

@@ -32,6 +32,7 @@ from backend.models import (  # noqa: E402
     Category,
     Goal,
     GoalReminderSent,
+    NetWorthSnapshot,
     PriceHistory,
     RecurringOccurrence,
     RecurringTransfer,
@@ -226,6 +227,7 @@ class ASGITestClient:
         }
 
         request_sent = False
+        response_finished = anyio.Event()
         status_code = 500
         resp_headers: dict[str, str] = {}
         chunks: list[bytes] = []
@@ -235,6 +237,7 @@ class ASGITestClient:
             if not request_sent:
                 request_sent = True
                 return {"type": "http.request", "body": body_bytes, "more_body": False}
+            await response_finished.wait()
             return {"type": "http.disconnect"}
 
         async def send(message: dict[str, Any]) -> None:
@@ -247,8 +250,13 @@ class ASGITestClient:
                 }
             elif message["type"] == "http.response.body":
                 chunks.append(message.get("body", b""))
+                if not message.get("more_body", False):
+                    response_finished.set()
 
-        await self.app(scope, receive, send)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            response_finished.set()
         return ASGITestResponse(status_code, resp_headers, b"".join(chunks))
 
     def request(
@@ -304,6 +312,7 @@ def session_factory(db_engine: Engine) -> sessionmaker[Session]:
 
 
 def _truncate_all_rows(db: Session) -> None:
+    db.execute(delete(NetWorthSnapshot))
     db.execute(delete(BudgetAlertSent))
     db.execute(delete(Budget))
     db.execute(delete(BalanceAlert))

@@ -945,3 +945,154 @@ class BalanceAlertRead(BaseModel):
     is_active: bool
     last_alerted_at: datetime.datetime | None
     last_alerted_at_ist: str | None
+
+
+class EmergencyFundSettingsRead(BaseModel):
+    """Emergency fund target, counted accounts, lookback, and manual override settings."""
+
+    target_months: int
+    lookback_months: int
+    account_ids: list[int]
+    account_names: list[str]
+    manual_monthly_expense: Decimal | None
+
+
+class EmergencyFundSettingsUpdate(BaseModel):
+    """Request body to update emergency fund settings."""
+
+    target_months: int | None = Field(default=None, ge=1, le=60)
+    lookback_months: int | None = Field(default=None, ge=1, le=24)
+    account_ids: list[int] | None = None
+    manual_monthly_expense: Decimal | None = None
+    clear_manual_override: bool = False
+
+    @field_validator("manual_monthly_expense")
+    @classmethod
+    def validate_manual_expense(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        return _validate_decimal_scale(value, field_label="manual_monthly_expense", allow_zero=False)
+
+
+class EmergencyFundRead(BaseModel):
+    """Computed emergency fund target, coverage months, shortfall, and status."""
+
+    has_enough_data: bool
+    message: str | None
+    expense_source: Literal["calculated", "manual_override", "none"]
+    target_months: int
+    lookback_months: int
+    manual_monthly_expense: Decimal | None
+    account_ids: list[int]
+    account_names: list[str]
+    avg_monthly_expense: Decimal | None
+    target_amount: Decimal | None
+    current_amount: Decimal
+    shortfall: Decimal | None
+    months_covered: Decimal | None
+    progress_pct: Decimal | None
+    status: str
+
+
+class EmergencyGoalCreateRequest(BaseModel):
+    """Optional overrides when linking an emergency fund goal on Bank C."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    deadline: datetime.date | None = None
+    priority: int = Field(default=1, ge=1, le=100)
+
+
+class NetWorthSnapshotRead(BaseModel):
+    """Daily net worth breakdown snapshot response."""
+
+    id: int
+    snapshot_date: datetime.date
+    bank_total: Decimal
+    cash_total: Decimal
+    broker_cash: Decimal
+    holdings_value: Decimal
+    total: Decimal
+    created_at: datetime.datetime
+    created_at_ist: str
+
+
+class CategoryIncomeTotal(BaseModel):
+    """Total income grouped by category for a reporting period."""
+
+    category_id: int | None
+    category_name: str
+    total: Decimal
+
+
+class TopExpenseItem(BaseModel):
+    """Single top expense item within a monthly report."""
+
+    transaction_id: int
+    date: datetime.date
+    amount: Decimal
+    category_name: str
+    account_name: str
+    note: str | None
+
+
+class MonthComparisonMetric(BaseModel):
+    """Month-over-month metric comparison (Rs and %)."""
+
+    current: Decimal
+    previous: Decimal
+    change_rs: Decimal
+    change_pct: Decimal | None
+
+
+class MonthlyReportComparison(BaseModel):
+    """Month-over-month delta against the prior calendar month."""
+
+    previous_month: str
+    income: MonthComparisonMetric
+    expense: MonthComparisonMetric
+    net_saving: MonthComparisonMetric
+
+
+class PortfolioMonthlySummary(BaseModel):
+    """Portfolio metrics and trade P/L activity within a reporting month."""
+
+    current_invested: Decimal
+    current_holdings_value: Decimal
+    unrealized_pl: Decimal
+    unrealized_pl_pct: Decimal
+    realized_pl_in_month: Decimal
+    realized_pl_total: Decimal
+    buys_in_month: Decimal
+    sells_in_month: Decimal
+
+
+class NetWorthMonthSpan(BaseModel):
+    """Net worth snapshot progression within a reporting month (if snapshots exist)."""
+
+    start_date: datetime.date
+    start_total: Decimal
+    end_date: datetime.date
+    end_total: Decimal
+    change_rs: Decimal
+    change_pct: Decimal | None
+
+
+class MonthlyReportRead(BaseModel):
+    """Comprehensive monthly financial report combining ledger, budgets, goals, portfolio, and snapshots."""
+
+    month: str
+    start_date: datetime.date
+    end_date: datetime.date
+    total_income: Decimal
+    total_expense: Decimal
+    net_saving: Decimal
+    savings_rate_pct: Decimal
+    savings_rate_note: str | None
+    expense_by_category: list[CategoryExpenseTotal]
+    income_by_category: list[CategoryIncomeTotal]
+    top_expenses: list[TopExpenseItem]
+    comparison: MonthlyReportComparison
+    budgets: list[BudgetStatusItem]
+    goals: list[GoalRead]
+    portfolio: PortfolioMonthlySummary
+    net_worth: NetWorthMonthSpan | None

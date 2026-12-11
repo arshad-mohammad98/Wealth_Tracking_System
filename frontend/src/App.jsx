@@ -4,9 +4,12 @@ import { API_BASE_URL, api } from "./api.js";
 import AddTransactionPage from "./pages/AddTransactionPage.jsx";
 import AffordabilityPage from "./pages/AffordabilityPage.jsx";
 import BudgetsPage from "./pages/BudgetsPage.jsx";
+import EmergencyFundPage from "./pages/EmergencyFundPage.jsx";
 import GoalsPage from "./pages/GoalsPage.jsx";
+import NetWorthPage from "./pages/NetWorthPage.jsx";
 import RebalancePage from "./pages/RebalancePage.jsx";
 import RecurringPage from "./pages/RecurringPage.jsx";
+import ReportsPage from "./pages/ReportsPage.jsx";
 import AlertsPage from "./pages/AlertsPage.jsx";
 import DashboardPage from "./pages/DashboardPage.jsx";
 import HistoryPage from "./pages/HistoryPage.jsx";
@@ -22,6 +25,9 @@ const NAV_ITEMS = [
   { to: "/goals", label: "Goals" },
   { to: "/recurring", label: "Recurring" },
   { to: "/budgets", label: "Budgets" },
+  { to: "/emergency-fund", label: "Emergency Fund" },
+  { to: "/reports", label: "Reports" },
+  { to: "/net-worth", label: "Net Worth" },
   { to: "/portfolio", label: "Portfolio" },
   { to: "/rebalance", label: "Rebalance" },
   { to: "/stocks", label: "Manage Stocks" },
@@ -180,6 +186,9 @@ export default function App() {
               <Route path="/goals" element={<GoalsPage />} />
               <Route path="/recurring" element={<RecurringPage />} />
               <Route path="/budgets" element={<BudgetsPage />} />
+              <Route path="/emergency-fund" element={<EmergencyFundPage />} />
+              <Route path="/reports" element={<ReportsPage />} />
+              <Route path="/net-worth" element={<NetWorthPage />} />
               <Route path="/portfolio" element={<PortfolioPage />} />
               <Route path="/rebalance" element={<RebalancePage />} />
               <Route path="/stocks" element={<ManageStocksPage />} />

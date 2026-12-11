@@ -35,6 +35,7 @@ export default function DashboardPage() {
   const [goals, setGoals] = useState([]);
   const [upcoming, setUpcoming] = useState(null);
   const [budgetStatuses, setBudgetStatuses] = useState([]);
+  const [emergencyFund, setEmergencyFund] = useState(null);
   const [report, setReport] = useState(null);
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [loadingReport, setLoadingReport] = useState(true);
@@ -45,17 +46,19 @@ export default function DashboardPage() {
     async function loadSummary() {
       setLoadingSummary(true);
       try {
-        const [summaryData, goalsData, upcomingData, budgetsData] = await Promise.all([
+        const [summaryData, goalsData, upcomingData, budgetsData, efData] = await Promise.all([
           api.getSummary(),
           api.getGoals(),
           api.getDashboardUpcoming(),
           api.getBudgetsStatus(),
+          api.getEmergencyFund(),
         ]);
         if (!cancelled) {
           setSummary(summaryData);
           setGoals(goalsData);
           setUpcoming(upcomingData);
           setBudgetStatuses(budgetsData);
+          setEmergencyFund(efData);
         }
       } catch (err) {
         if (!cancelled) setError(err.message);
@@ -129,6 +132,45 @@ export default function DashboardPage() {
             <div className="card">
               <div className="metric-label">Stock Holdings Value</div>
               <div className="metric-value">{formatINR(summary.holdings_value)}</div>
+            </div>
+            <div className="card">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "0.4rem",
+                }}
+              >
+                <span className="metric-label">Emergency Fund</span>
+                {emergencyFund ? (
+                  <span
+                    className={`badge ${
+                      emergencyFund.status === "Safe"
+                        ? "badge-ok"
+                        : emergencyFund.status === "Building"
+                          ? "badge-near"
+                          : emergencyFund.status === "Low"
+                            ? "badge-danger"
+                            : "badge-neutral"
+                    }`}
+                  >
+                    {emergencyFund.status}
+                  </span>
+                ) : null}
+              </div>
+              <div className="metric-value">
+                {emergencyFund?.has_enough_data
+                  ? `${emergencyFund.months_covered} mo`
+                  : "Not enough data"}
+              </div>
+              {emergencyFund ? (
+                <div className="metric-sub">
+                  {emergencyFund.has_enough_data
+                    ? `${formatINR(emergencyFund.current_amount)} / ${formatINR(emergencyFund.target_amount)}`
+                    : `Balance: ${formatINR(emergencyFund.current_amount)}`}
+                </div>
+              ) : null}
             </div>
           </div>
 
